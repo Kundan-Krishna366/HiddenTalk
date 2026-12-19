@@ -8,10 +8,7 @@ import { useRealtime } from "@/lib/realtime-client";
 import type { Message } from "@/lib/realtime";
 import { RealtimeProvider } from "@upstash/realtime/client";
 
-interface RoomBootstrap {
-  ttl: number;
-  messages: Message[];
-}
+import { openSession, type RoomBootstrap } from "@/lib/open-session";
 
 function formatTimeRemaining(seconds: number){
   const mins = Math.floor(seconds / 60);
@@ -61,15 +58,16 @@ const RoomPage = () => {
   const router = useRouter();
   const handleRoomExpiry = useCallback(() => router.push("/?destroyed=true"), [router]);
   const queryClient = useQueryClient();
-  const {username} = useUsername();
+  const {username: suggestedName} = useUsername();
   const [input,setInput] = useState("");
   const inputRef = useRef<HTMLInputElement>(null);
   const bottomRef = useRef<HTMLDivElement>(null); 
-  const [copyStatus,setCopyStatus] = useState("Copy ID");
+  const [copyStatus,setCopyStatus] = useState("Copy link");
   
   const [isSubmitting, setIsSubmitting] = useState(false);
   const lastSubmitTime = useRef(0);
   const isFirstLoad = useRef(true);
+  const preserveScroll = useRef(false);
 
   const [typingUsers, setTypingUsers] = useState<Set<string>>(new Set());
   const isTypingRef = useRef(false);
@@ -81,13 +79,23 @@ const RoomPage = () => {
     }
   }, []);
 
-  // This is deliberately non-blocking: the room can render and accept input
-  // immediately, while the one-time username claim finishes before a user
-  // normally sends their first message.
-  useEffect(() => {
-    if (!username) return;
-    void api.room.join.post({ sender: username }, { query: { roomId } });
-  }, [roomId, username]);
+  const {data: roomData, isPending: isRoomPending} = useQuery({
+    queryKey: ["messages", roomId],
+    enabled: !!suggestedName,
+    queryFn: async () => {
+      try {
+        return await openSession(suggestedName, roomId)
+      } catch (error) {
+        router.replace("/?error=room-unavailable")
+        throw error
+      }
+    },
+    staleTime: Infinity,
+    gcTime: 0,
+    retry: false,
+  });
+  const username = roomData?.username ?? "";
+  const messages = roomData;
 
   useEffect(() => {
     if (!isSubmitting && inputRef.current) {
@@ -128,30 +136,12 @@ const RoomPage = () => {
     };
   }, [stopTyping]);
 
-  // One authenticated bootstrap replaces the former TTL and history request
-  // waterfall. It also lets both Redis reads execute in parallel on the server.
-  const {data: roomData, isPending: isRoomPending} = useQuery({
-    queryKey: ["messages",roomId],
-    queryFn: async () => {
-       const res = await api.room.bootstrap.get({query:{roomId}});
-       if (res.error) {
-         if (res.status === 401) {
-           router.push("/?error=unauthorized");
-         } else {
-           router.push("/?error=room-not-found");
-         }
-         throw new Error("Failed to bootstrap room");
-       }
-       return res.data;
-    },
-    staleTime: Infinity,
-    retry: false,
-  });
-
-  const messages = roomData as RoomBootstrap | undefined;
-
   useEffect(() => {
     if (bottomRef.current && messages?.messages) {
+      if (preserveScroll.current) {
+        preserveScroll.current = false
+        return
+      }
       if (isFirstLoad.current) {
         bottomRef.current.scrollIntoView({ behavior: "auto" });
         isFirstLoad.current = false;
@@ -167,14 +157,31 @@ const RoomPage = () => {
     }
   }, [typingUsers]);
 
-  const {mutate: sendMessage} = useMutation({
+  const older = useMutation({
+    mutationFn: async () => {
+      const before = roomData?.firstIndex ?? 0
+      const response = await api.messages.get({ query: { roomId, before: String(before) } })
+      if (response.error || !response.data) throw new Error("History unavailable")
+      return response.data
+    },
+    onSuccess: (page) => {
+      preserveScroll.current = true
+      queryClient.setQueryData<RoomBootstrap>(["messages", roomId], old => old && ({
+        ...old,
+        firstIndex: page.firstIndex,
+        messages: [...page.messages, ...old.messages],
+      }))
+    },
+  })
+
+  const {mutate: sendMessage, isError: sendFailed} = useMutation({
     mutationFn: async ({text, clientId}:{text:string; clientId: string}) => {
       const res = await api.messages.post({
         sender: username,
         text,
         clientId,
       },{query: { roomId }});
-      const message = res.data?.message;
+      const message = res.data && "message" in res.data ? res.data.message : undefined;
       if (res.error || !message) {
         throw new Error("Failed to send message");
       }
@@ -220,12 +227,13 @@ const RoomPage = () => {
           messages: old.messages.filter((message) => message.id !== context?.optimisticMessage.id),
         };
       });
-      setInput(variables.text);
+      setInput(current => current || variables.text);
       setIsSubmitting(false);
     }
   });
   
   useRealtime({
+    enabled: !!roomData,
     channels:[roomId],
     events:["chat.message","chat.destroy","chat.typing"],
     onData:({event, data})=>{
@@ -269,21 +277,31 @@ const RoomPage = () => {
     }
   });
    
-  const {mutate:destroyRoom, isPending: isDestroying} = useMutation({
+  useEffect(() => {
+    if (!typingUsers.size) return
+    const timeout = setTimeout(() => setTypingUsers(new Set()), 6000)
+    return () => clearTimeout(timeout)
+  }, [typingUsers])
+
+  const {mutate:destroyRoom, isPending: isDestroying, isError: closeFailed} = useMutation({
     mutationFn: async () => {
-      await api.room.delete(null,{query:{roomId}});
+      const response = await api.room.delete(null,{query:{roomId}});
+      if (response.error) throw new Error("Could not close room");
     },
     onSuccess: () => {
       router.push("/?destroyed=true");
     }
   });
 
-  const copyLink = () => {
-    const url = window.location.href;
-    navigator.clipboard.writeText(url);
-    setCopyStatus("Copied");
+  const copyLink = async () => {
+    try {
+      await navigator.clipboard.writeText(window.location.origin + window.location.pathname)
+      setCopyStatus("Copied")
+    } catch {
+      setCopyStatus("Copy failed")
+    }
     setTimeout(() => {
-      setCopyStatus("Copy ID");
+      setCopyStatus("Copy link");
     }, 2000);
   };
 
@@ -295,7 +313,7 @@ const RoomPage = () => {
     }
     
     const trimmedInput = input.trim()
-    if (!trimmedInput) return
+    if (!trimmedInput || !roomData || isSubmitting) return
     
     lastSubmitTime.current = now;
     setInput(""); 
@@ -319,7 +337,7 @@ const RoomPage = () => {
       return;
     }
 
-    if (!isTypingRef.current) {
+    if (username && !isTypingRef.current) {
       isTypingRef.current = true;
       sendTypingStatus(true);
     }
@@ -390,7 +408,7 @@ const RoomPage = () => {
 
           <button 
             onClick={() => destroyRoom()} 
-            disabled={isDestroying}
+            disabled={!roomData || isDestroying}
             aria-label="Close session and purge data"
             title="Close Room"
             className="flex items-center justify-center w-8 h-8 sm:w-auto sm:h-auto sm:px-3 sm:py-1.5 text-[10px] font-medium uppercase tracking-wider text-red-500 hover:text-red-400 bg-red-950/20 hover:bg-red-900/30 rounded border border-red-900/30 hover:border-red-800/50 transition-all focus:outline-none focus:ring-2 focus:ring-red-900 relative cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
@@ -431,11 +449,17 @@ const RoomPage = () => {
               <div className="w-12 h-12 bg-zinc-900/50 rounded-lg flex items-center justify-center mb-4 border border-zinc-800">
                 <svg className="w-5 h-5 text-zinc-600" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M8 12h.01M12 12h.01M16 12h.01M21 12c0 4.418-4.03 8-9 8a9.863 9.863 0 01-4.255-.949L3 20l1.395-3.72C3.512 15.042 3 13.574 3 12c0-4.418 4.03-8 9-8s9 3.582 9 8z" /></svg>
               </div>
-              <h3 className="text-sm font-medium text-white tracking-tight">Encrypted Room • Max 3 Users</h3>
-              <p className="text-xs text-zinc-500 mt-2 max-w-[200px] leading-relaxed">This room and its contents will be permanently erased upon closure.</p>
+              <h3 className="text-sm font-medium text-white tracking-tight">Chat Room • Max 3 Users</h3>
+              <p className="text-xs text-zinc-500 mt-2 max-w-[200px] leading-relaxed">Only share this link with people you trust. Messages are not end-to-end encrypted.</p>
             </div>
           ) : null}
 
+          {!!roomData?.firstIndex && (
+            <button className="mx-auto block text-xs text-zinc-400 hover:text-white"
+              disabled={older.isPending} onClick={() => older.mutate()}>
+              {older.isPending ? "Loading…" : older.isError ? "Retry earlier messages" : "Load earlier messages"}
+            </button>
+          )}
           {messages?.messages?.map((msg) => (
             <div 
               key={msg.id} 
@@ -491,9 +515,13 @@ const RoomPage = () => {
       </div>
 
       <footer className="shrink-0 bg-black border-t border-zinc-900 p-4 md:p-6 z-20">
+        {(closeFailed || sendFailed) && <p role="alert" className="text-center text-sm text-red-400 mb-2">
+          {closeFailed ? "Could not close this room. Please retry." : "Message failed. Please retry."}
+        </p>}
         <div className="max-w-3xl mx-auto flex gap-2 sm:gap-3 items-center">
           <input 
             ref={inputRef}
+            maxLength={1000}
             value={input} 
             onChange={handleInputChange} 
             onKeyDown={handleKeyDown}
@@ -504,7 +532,7 @@ const RoomPage = () => {
           />
           <button 
             onClick={handleSendMessage}
-            disabled={!input.trim()} 
+            disabled={!input.trim() || !roomData || isSubmitting}
             aria-label="Send message"
             className="bg-white hover:bg-zinc-200 text-black rounded-lg transition-colors disabled:bg-zinc-800 disabled:text-zinc-600 disabled:cursor-not-allowed flex items-center justify-center w-10 h-10 sm:w-auto sm:h-auto sm:px-4 sm:min-w-[3rem] sm:self-stretch shrink-0 cursor-pointer focus:outline-none focus:ring-2 focus:ring-zinc-400 focus:ring-offset-2 focus:ring-offset-black"
           >

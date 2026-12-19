@@ -42,17 +42,19 @@ export const useUsername = () => {
     const [username, setUsername] = useState("")
     
     useEffect(() => {
-        const main = () =>{
-            const stored = sessionStorage.getItem(STORAGE_KEY);
-            if (stored){
-                setUsername(stored)
-                return
-            }
+        const load = () => {
             const generated = generateUsername()
-            sessionStorage.setItem(STORAGE_KEY,generated)
-            setUsername(generated)
+            try {
+                const stored = sessionStorage.getItem(STORAGE_KEY)
+                if (stored && /^[A-Za-z][A-Za-z0-9_-]{0,29}$/.test(stored)) return stored
+                sessionStorage.setItem(STORAGE_KEY, generated)
+            } catch {
+                // A browser that blocks session storage can still join a chat.
+            }
+            return generated
         }
-        main();
+        const initialize = () => setUsername(load())
+        initialize()
     },[])
     
     return {username};

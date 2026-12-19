@@ -9,7 +9,6 @@ const message = z.object({
             timestamp: z.number(),
             roomId: z.string(),
             clientId: z.string().optional(),
-            token: z.string().optional()
 })
 
 const typing = z.object({

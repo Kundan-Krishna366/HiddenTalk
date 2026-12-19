@@ -1,39 +1,51 @@
 "use client";
-import { api } from "@/lib/eden";
-import { useMutation } from "@tanstack/react-query";
+import { openSession } from "@/lib/open-session";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useUsername } from "@/hooks/use-username";
-import { Suspense } from "react";
+import { Suspense, useTransition } from "react";
 
-const Page = () => {
-  return <Suspense><Home/></Suspense>
-}
-
-export default Page;
-
-function Home() {
-  const {username} = useUsername()
+function SessionNotice() {
   const router = useRouter()
-  
   const searchParams = useSearchParams()
   const wasDestroyed = searchParams.get("destroyed") === "true"
   const error = searchParams.get("error")
+  if (!wasDestroyed && !error) return null
+  return (
+    <div className="animate-in fade-in slide-in-from-top-4 duration-500">
+      <div className="flex items-center gap-3 p-3 bg-zinc-900 border border-zinc-800 rounded-md shadow-lg">
+        <div className="w-8 h-8 flex-shrink-0 flex items-center justify-center bg-zinc-950 border border-zinc-800 rounded text-zinc-400">
+           <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" /></svg>
+        </div>
+        <div className="flex-1 min-w-0">
+          <p className="text-sm font-medium text-white">{wasDestroyed ? "Session Terminated" : "Connection Error"}</p>
+          <p className="text-xs text-zinc-500 truncate">{wasDestroyed ? "This session has ended." : "Room unavailable or full."}</p>
+        </div>
+        <button
+          onClick={() => router.replace("/")}
+          aria-label="Dismiss message"
+          className="w-11 h-11 -mr-3 -my-3 flex items-center justify-center hover:bg-zinc-800 rounded transition-colors text-zinc-500 hover:text-white focus:outline-none focus:ring-2 focus:ring-zinc-700"
+        >
+          <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M6 18L18 6M6 6l12 12" /></svg>
+        </button>
+      </div>
+    </div>
+  )
+}
 
-  const {mutate: createRoom, isPending} = useMutation({
-    mutationFn: async() => {
-      const res = await api.room.post()
-      return res
-    },
-    onSuccess: (res) => {
-      if(res.status === 200 && res.data?.roomId){
-        router.push(`/room/${res.data.roomId}`)
-      }
+export default function Home() {
+  const {username} = useUsername()
+  const router = useRouter()
+  const cache = useQueryClient()
+  const [navigating, navigate] = useTransition()
+  const {mutate: createRoom, isPending: creating, error: createError} = useMutation({
+    mutationFn: () => openSession(username),
+    onSuccess: (room) => {
+      cache.setQueryData(["messages", room.roomId], room)
+      navigate(() => router.push(`/room/${room.roomId}`))
     }
   })
-
-  const clearErrorsAndGoHome = () => {
-    router.push('/')
-  }
+  const isPending = creating || navigating
 
   return (
     <div className="flex flex-col h-[100vh] h-[100dvh] w-full overflow-hidden bg-black text-zinc-100 font-sans selection:bg-white selection:text-black">
@@ -57,33 +69,14 @@ function Home() {
         
         <div className="w-full max-w-[420px] relative z-10 flex flex-col gap-6 sm:gap-8 my-auto py-4">
           
-          {(wasDestroyed || error) && (
-            <div className="animate-in fade-in slide-in-from-top-4 duration-500">
-              <div className="flex items-center gap-3 p-3 bg-zinc-900 border border-zinc-800 rounded-md shadow-lg">
-                <div className="w-8 h-8 flex-shrink-0 flex items-center justify-center bg-zinc-950 border border-zinc-800 rounded text-zinc-400">
-                   <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" /></svg>
-                </div>
-                <div className="flex-1 min-w-0">
-                  <p className="text-sm font-medium text-white">{wasDestroyed ? "Session Terminated" : "Connection Error"}</p>
-                  <p className="text-xs text-zinc-500 truncate">{wasDestroyed ? "Room data permanently erased." : "Room unavailable or full."}</p>
-                </div>
-                <button 
-                  onClick={clearErrorsAndGoHome} 
-                  aria-label="Dismiss message"
-                  className="w-11 h-11 -mr-3 -my-3 flex items-center justify-center hover:bg-zinc-800 rounded transition-colors text-zinc-500 hover:text-white focus:outline-none focus:ring-2 focus:ring-zinc-700"
-                >
-                  <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M6 18L18 6M6 6l12 12" /></svg>
-                </button>
-              </div>
-            </div>
-          )}
+          <Suspense fallback={null}><SessionNotice /></Suspense>
 
           <div className="space-y-4 sm:space-y-6 text-center">
             <h1 className="text-4xl md:text-5xl font-bold tracking-tighter text-transparent bg-clip-text bg-gradient-to-b from-white to-zinc-500 animate-in fade-in duration-700">
               HiddenTalk.
             </h1>
             <p className="text-zinc-400 text-sm leading-relaxed max-w-sm mx-auto">
-              Ephemeral messaging. No logs, no tracking, complete anonymity for sensitive communications.
+              Share a link to chat with up to two others. Rooms expire after 30 minutes.
             </p>
           </div>
 
@@ -100,7 +93,7 @@ function Home() {
                       <div className="h-4 w-28 bg-zinc-800 rounded animate-pulse"></div>
                       <div className="flex items-center gap-1.5">
                         <div className="w-1 h-1 rounded-full bg-zinc-800 animate-pulse"></div>
-                        <p className="text-[10px] text-zinc-600 font-mono">ENCRYPTED</p>
+                        <p className="text-[10px] text-zinc-600 font-mono">READY</p>
                       </div>
                     </div>
                   </div>
@@ -113,7 +106,7 @@ function Home() {
                       <p className="text-sm font-medium text-zinc-200 truncate group-hover:text-white transition-colors">{username}</p>
                       <div className="flex items-center gap-1.5">
                         <div className="w-1 h-1 rounded-full bg-emerald-500"></div>
-                        <p className="text-[10px] text-zinc-500 font-mono">ENCRYPTED</p>
+                        <p className="text-[10px] text-zinc-500 font-mono">READY</p>
                       </div>
                     </div>
                   </div>
@@ -122,7 +115,10 @@ function Home() {
 
               <div className="h-px bg-zinc-800/50 w-full my-2"></div>
 
-              <button 
+              {createError && <p role="alert" className="text-sm text-red-400">
+                {createError.message.startsWith("Please wait") ? createError.message : "Could not create a room. Please try again."}
+              </p>}
+              <button
                 onClick={() => createRoom()} 
                 disabled={isPending || !username}
                 className="w-full relative group overflow-hidden bg-white text-black hover:bg-zinc-200 disabled:bg-zinc-800 disabled:text-zinc-500 font-semibold py-3.5 rounded-lg transition-all duration-200 shadow-[0_0_20px_rgba(255,255,255,0.1)] hover:shadow-[0_0_25px_rgba(255,255,255,0.2)] active:scale-[0.99] focus:outline-none focus:ring-2 focus:ring-zinc-400 focus:ring-offset-2 focus:ring-offset-black cursor-pointer disabled:cursor-not-allowed"
@@ -152,19 +148,19 @@ function Home() {
               <div className="mx-auto w-8 h-8 rounded-full bg-zinc-900 border border-zinc-800 flex items-center justify-center text-zinc-400 mb-2">
                 <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" /></svg>
               </div>
-              <p className="text-[10px] text-zinc-500 font-medium">End-to-End</p>
+              <p className="text-[10px] text-zinc-500 font-medium">Invite link</p>
             </div>
             <div className="text-center space-y-1">
               <div className="mx-auto w-8 h-8 rounded-full bg-zinc-900 border border-zinc-800 flex items-center justify-center text-zinc-400 mb-2">
                 <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" /></svg>
               </div>
-              <p className="text-[10px] text-zinc-500 font-medium">Zero Trace</p>
+              <p className="text-[10px] text-zinc-500 font-medium">30 minutes</p>
             </div>
             <div className="text-center space-y-1">
               <div className="mx-auto w-8 h-8 rounded-full bg-zinc-900 border border-zinc-800 flex items-center justify-center text-zinc-400 mb-2">
                 <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M13 10V3L4 14h7v7l9-11h-7z" /></svg>
               </div>
-              <p className="text-[10px] text-zinc-500 font-medium">Instant</p>
+              <p className="text-[10px] text-zinc-500 font-medium">Realtime</p>
             </div>
           </div>
         </div>

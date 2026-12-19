@@ -28,12 +28,22 @@ https://hiddentalk.kundankrishna.engineer/
 
 - **Frontend:** Next.js (App Router)
 - **Backend:** ElysiaJS
-- **Realtime:** WebSockets
+- **Realtime:** Server-sent events (Upstash Realtime)
 - **Database:** Upstash Redis
 - **Deployment:** Vercel
 - **Styling:** Tailwind CSS
 
 ---
+
+## Privacy and session lifetime
+
+Anyone with the link can join until all three places are taken. Participants can close the room. Messages are readable by the server and Redis. They are not end-to-end encrypted. Room data and the realtime event stream expire together after 30 minutes. This does not remove historical provider backups or data written by previous versions.
+
+Vercel functions are configured for Mumbai (`bom1`) to match the Redis region. Update `vercel.json` if you move Redis. The app limits creation to 20 rooms per minute per Vercel client IP. Local servers share a single limit.
+
+## Session integration test
+
+Start a local server using a test Redis database, then run `node --test tests/session.test.mjs`. Set `PORT` if the server uses a port other than 3000. The test creates and closes its own room.
 
 ## Screenshots
 
