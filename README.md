@@ -37,7 +37,7 @@ https://hiddentalk.kundankrishna.engineer/
 
 ## Privacy and session lifetime
 
-Anyone with the link can join until all three places are taken. Participants can close the room. Messages are readable by the server and Redis. They are not end-to-end encrypted. Room data and the realtime event stream expire together after 30 minutes. This does not remove historical provider backups or data written by previous versions.
+Up to five browser sessions can participate at once, including the creator. Leaving the last visible tab frees that spot. Returning requires a free spot. A lost connection expires after 30 seconds and the header updates on the next heartbeat. Anyone who joins can read earlier messages. Participants can close the room. Messages are readable by the server and Redis. They are not end-to-end encrypted. Room data and the realtime event stream expire together after 30 minutes. This does not remove historical provider backups or data written by previous versions.
 
 Vercel functions are configured for Mumbai (`bom1`) to match the Redis region. Update `vercel.json` if you move Redis. The app limits creation to 20 rooms per minute per Vercel client IP. Local servers share a single limit.
 

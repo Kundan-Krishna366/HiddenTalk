@@ -1,7 +1,9 @@
-import type { Message } from "./realtime"
+import type { Message, Presence } from "./realtime"
 
 export interface RoomBootstrap {
   roomId: string
+  tab: string
+  presence: Presence
   username: string
   firstIndex: number
   ttl: number
@@ -16,6 +18,7 @@ export async function openSession(sender: string, roomId?: string): Promise<Room
     body: JSON.stringify({ sender }),
     signal: AbortSignal.timeout(12000),
   })
+  if (response.status === 404) throw new Error("room-closed")
   if (!response.ok) {
     throw new Error(response.status === 429 ? "Please wait a minute before creating another room."
       : response.status === 409 ? "room-full" : "room-unavailable")

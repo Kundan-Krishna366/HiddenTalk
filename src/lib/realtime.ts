@@ -16,8 +16,17 @@ const typing = z.object({
             isTyping: z.boolean()
 })
 
+const presence = z.object({
+    active: z.number(),
+    members: z.number(),
+    version: z.number(),
+})
+
+export type Presence = z.infer<typeof presence>
+
 const schema = {
     chat: {
+        presence,
         message,
         destroy: z.object({
             isDestroyed: z.literal(true),

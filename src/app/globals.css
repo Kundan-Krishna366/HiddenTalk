@@ -159,11 +159,13 @@ button { touch-action: manipulation; }
 @media (max-width: 359px) {
   .chat-screen header { padding-inline: 8px; }
   .chat-screen .copy-action { padding-inline: 6px; }
-  .chat-screen .copy-action svg { display: none; }
+
   .chat-screen .room-actions { gap: 4px; }
 }
-@media (max-width: 305px) {
-  .chat-screen .copy-action svg { display: block; }
+@media (max-width: 389px) {
+  .chat-screen .copy-action { width: 44px; }
+  .chat-screen .copy-action svg { color: inherit; }
+  .chat-screen .copy-action[aria-label="Copy failed"] { color: #ff8585; }
   .copy-label { position: absolute; clip-path: inset(50%); }
 }
 
@@ -207,4 +209,59 @@ button { touch-action: manipulation; }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0s !important; }
+}
+
+.chat-screen[data-departing] { display: none !important; }
+.chat-screen:has(> dialog[open]) > :not(dialog) { visibility: hidden; }
+.chat-screen[data-private] > :not(.restore-room) { visibility: hidden; }
+.chat-screen[data-private] .restore-room { position: absolute; inset: 0; z-index: 60; }
+.brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  color: white;
+  font-weight: 700;
+  letter-spacing: -0.035em;
+}
+.brand-mark {
+  display: inline-block;
+  width: 30px;
+  aspect-ratio: 1;
+  flex: none;
+  background: url("/hiddentalk.svg") center / contain no-repeat;
+  border-radius: 28%;
+  box-shadow: 0 0 0 1px #ffffff25;
+}
+.empty-chat .brand-mark {
+  width: 54px;
+  box-shadow: 0 0 0 1px #ffffff25, 0 0 44px #ffffff12;
+}
+.home-screen main {
+  background: radial-gradient(ellipse at 50% 32%, #ffffff0b, transparent 62%);
+}
+.session-panel { border-radius: 20px; border-color: #ffffff26; }
+.session-panel > div { border-radius: 16px; }
+.session-panel button { border-radius: 12px; }
+.home-intro p { text-wrap: balance; }
+.chat-screen header .brand-mark { width: 26px; }
+.chat-screen header button[aria-label="HiddenTalk Home"] { display: flex; align-items: center; min-width: 44px; }
+.chat-screen header .copy-action { transition-property: background-color, color, border-color, transform; }
+.chat-screen header .copy-label { min-width: 4.2em; }
+.chat-screen .copy-action[aria-label="Copied"] { color: #86efac; }
+@media (max-width: 480px) {
+  .chat-screen .brand-name { display: none; }
+  .chat-screen header .brand-mark { width: 30px; }
+}
+@container (max-height: 240px) {
+  .empty-chat .brand-mark { display: none; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  @keyframes ht-enter {
+    from { opacity: 0; transform: translateY(4px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+  .home-content, .empty-chat, .chat-screen dialog[open] { animation: ht-enter 170ms ease-out; }
+  .home-screen button, .chat-screen button { transition: transform 120ms ease, background-color 140ms ease, color 140ms ease; }
+  .home-screen button:active:not(:disabled), .chat-screen button:active:not(:disabled) { transform: scale(.97); }
+  .message-row:last-child .bubble { animation: ht-enter 110ms ease-out; }
 }

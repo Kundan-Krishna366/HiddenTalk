@@ -1,18 +1,41 @@
 import { redis } from "./redis"
-import type { Message, Typing } from "./realtime"
+import { roomMembers } from "./room-members"
+import type { Message, Typing, Presence } from "./realtime"
 
-type Event = ["chat.message", Message] | ["chat.typing", Typing] | ["chat.destroy", {isDestroyed: true}]
+type Event = ["chat.presence", { tab: string, active: boolean, sequence: number }] | ["chat.message", Message] | ["chat.typing", Typing] | ["chat.destroy", {isDestroyed: true}]
 
 const commitEvent = `
 local meta, users, history, channel, rate, receipts = unpack(KEYS)
 local ttl = redis.call("PTTL", meta)
 if ttl <= 0 then return 404 end
 local token, event, data = unpack(ARGV)
-local admitted = false
-for _, value in ipairs(cjson.decode(redis.call("HGET", meta, "connected"))) do
-  if value == token then admitted = true break end
+${roomMembers}
+local tabs = leases[token]
+if not tabs then
+  if changed then saveMembers() end
+  return 401
 end
-if not admitted then return 401 end
+if event == "chat.presence" then
+  local body = cjson.decode(data)
+  local last = tabs[body.tab]
+  if not last then return 401 end
+  if body.sequence > last.sequence then
+    if body.active then
+      last.sequence = body.sequence
+      last.expires = deadline
+    else
+      tabs[body.tab] = nil
+      if not next(tabs) then
+        for i, id in ipairs(members) do
+          if id == token then table.remove(members, i) break end
+        end
+        removeMember(token)
+      end
+    end
+  end
+  return saveMembers()
+end
+if changed then saveMembers() end
 local member = redis.call("HGET", users, token)
 if not member then return 401 end
 local receipt
@@ -34,17 +57,14 @@ if event == "chat.message" then
   redis.call("PEXPIRE", receipts, ttl)
   redis.call("PEXPIRE", history, ttl)
 end
-local id = redis.call("XADD", channel, "MAXLEN", "=", 200, "*", "data", data, "event", event, "channel", channel)
-redis.call("PEXPIRE", channel, ttl)
-local payload = '{"data":' .. data .. ',"event":"' .. event .. '","channel":"' .. channel .. '","id":"' .. id .. '"}'
-redis.call("PUBLISH", channel, payload)
+emit(event, data)
 if event == "chat.destroy" then redis.call("DEL", meta, users, history, channel, receipts) end
 if receipt then return data end
 return 200
 `
 
 export function publish(roomId: string, token: string, ...[event, data]: Event) {
-  return redis.eval<string[], number | Message>(commitEvent, [
+  return redis.eval<string[], number | Message | Presence>(commitEvent, [
     `meta:${roomId}`, `room:${roomId}:users`, `messages:${roomId}`, roomId,
     `rate:${roomId}:${token}:${event}`, `receipts:${roomId}`,
   ], [token, event, JSON.stringify(data)])

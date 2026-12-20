@@ -68,6 +68,12 @@ const app = new Elysia({ prefix: "/api" })
     const messages = await redis.lrange<Message>(`messages:${auth.roomId}`, firstIndex, before - 1)
     return { firstIndex, messages: messages.map(publicMessage) }
   }, { query: query.extend({ before: z.string().regex(/^[1-9]\d{0,7}$/) }) })
+  .post("/room/presence", async ({ auth, body, set }) => {
+    const result = await publish(auth.roomId, auth.token, "chat.presence", body)
+    if (typeof result !== "number") return result
+    set.status = result
+    return { error: "Presence unavailable" }
+  }, { query, body: z.object({ tab: roomIdSchema, active: z.boolean(), sequence: z.number().int().positive() }) })
   .post("/room/typing", async ({ auth, body, set }) => {
     const code = await publish(auth.roomId, auth.token, "chat.typing", body)
     if (typeof code !== "number") throw new Error("Invalid response")

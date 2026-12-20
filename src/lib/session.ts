@@ -1,7 +1,9 @@
+import { roomMembers } from "./room-members"
+import { ROOM_CAPACITY } from "./room-limits"
 import { nanoid } from "nanoid"
 import { z } from "zod"
 import { redis } from "./redis"
-import type { Message } from "./realtime"
+import type { Message, Presence } from "./realtime"
 
 export const roomIdSchema = z.string().regex(/^[\w-]{21}$/)
 export const senderSchema = z.string().regex(/^[A-Za-z][A-Za-z0-9_-]{0,29}$/)
@@ -21,16 +23,21 @@ if mode == "create" then
 end
 local ttl = redis.call("PTTL", meta)
 if ttl <= 0 then return {-1} end
-local tokens = cjson.decode(redis.call("HGET", meta, "connected"))
-local token = fresh
-for _, member in ipairs(tokens) do
-  if member == previous then token = previous end
+local channel, tab = KEYS[5], ARGV[7]
+${roomMembers}
+local token = previous
+if not leases[token] then
+  if #members >= ${ROOM_CAPACITY} then return {-2} end
+  token = fresh
+  table.insert(members, token)
+  leases[token] = {}
+  changed = true
 end
-if token == fresh then
-  if #tokens >= 3 then return {-2} end
-  table.insert(tokens, token)
-  redis.call("HSET", meta, "connected", cjson.encode(tokens))
-end
+local total = 0
+for _ in pairs(leases[token]) do total = total + 1 end
+if total >= 32 then return {-3} end
+leases[token][tab] = {active=true, sequence=0, expires=deadline}
+local presence = saveMembers()
 local assigned = redis.call("HGET", users, token)
 if not assigned then
   local taken = {}
@@ -44,7 +51,7 @@ if not assigned then
   redis.call("HSET", users, token, assigned)
   redis.call("PEXPIRE", users, ttl)
 end
-return {ttl, token, assigned, redis.call("LRANGE", history, -200, -1), redis.call("LLEN", history)}
+return {ttl, token, assigned, redis.call("LRANGE", history, -200, -1), redis.call("LLEN", history), presence}
 `
 
 export async function startSession(request: Request, sender: string, existingRoom?: string) {
@@ -53,10 +60,11 @@ export async function startSession(request: Request, sender: string, existingRoo
   const previous = request.headers.get("cookie")?.split(";").map(s => s.trim())
     .find(s => s.startsWith(cookie + "="))?.slice(cookie.length + 1)
   const ip = process.env.VERCEL ? request.headers.get("x-real-ip") : null
-  const [ms, token, username, history, count] = await redis.eval<string[], [number, string, string, Message[], number]>(
+  const tab = nanoid()
+  const [ms, token, username, history, count, presence] = await redis.eval<string[], [number, string, string, Message[], number, Presence]>(
     openRoom,
-    [`meta:${roomId}`, `room:${roomId}:users`, `messages:${roomId}`, `rate:create:${ip ?? "local"}`],
-    [existingRoom ? "join" : "create", previous ?? "", nanoid(), sender, String(Date.now()), String(lifetime)]
+    [`meta:${roomId}`, `room:${roomId}:users`, `messages:${roomId}`, `rate:create:${ip ?? "local"}`, roomId],
+    [existingRoom ? "join" : "create", previous ?? "", nanoid(), sender, String(Date.now()), String(lifetime), tab]
   )
   if (ms < 0) return { status: ms === -3 ? 429 : ms === -2 ? 409 : 404 } as const
   const ttl = Math.ceil(ms / 1000)
@@ -64,7 +72,7 @@ export async function startSession(request: Request, sender: string, existingRoo
   return {
     status: 200,
     cookie: `${cookie}=${token}; Path=/api; HttpOnly; SameSite=Lax; Max-Age=${ttl}${secure}`,
-    data: { roomId, ttl, username, firstIndex: count - history.length, messages: history.map(publicMessage) },
+    data: { roomId, tab, presence, ttl, username, firstIndex: count - history.length, messages: history.map(publicMessage) },
   } as const
 }
 

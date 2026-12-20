@@ -1,4 +1,5 @@
 "use client";
+import { Brand } from "@/components/Brand";
 import { openSession } from "@/lib/open-session";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -41,7 +42,7 @@ export default function Home() {
   const {mutate: createRoom, isPending: creating, error: createError} = useMutation({
     mutationFn: () => openSession(username),
     onSuccess: (room) => {
-      cache.setQueryData(["messages", room.roomId], room)
+      cache.setQueryData(["created", room.roomId], room)
       navigate(() => router.push(`/room/${room.roomId}`))
     }
   })
@@ -52,14 +53,11 @@ export default function Home() {
       <nav className="shrink-0 border-b border-zinc-900 bg-black/50 backdrop-blur-xl sticky top-0 z-50">
         <div className="max-w-5xl mx-auto px-3 pl-[calc(0.75rem+env(safe-area-inset-left,0px))] pr-[calc(0.75rem+env(safe-area-inset-right,0px))] sm:px-6 h-12 sm:h-14 flex items-center justify-between">
           <button 
-            onClick={() => router.push('/')}
+            onClick={() => router.replace('/')}
             className="flex min-h-11 items-center gap-2 hover:opacity-80 transition-opacity focus:outline-none focus:ring-2 focus:ring-zinc-700 rounded-sm"
             aria-label="HiddenTalk Home"
           >
-            <div className="w-5 h-5 bg-white rounded-sm flex items-center justify-center">
-              <div className="w-2 h-2 bg-black rounded-full" />
-            </div>
-            <span className="font-bold tracking-tight text-sm">HiddenTalk</span>
+            <Brand />
           </button>
         </div>
       </nav>
@@ -73,17 +71,17 @@ export default function Home() {
 
           <div className="home-intro space-y-4 sm:space-y-6 text-center">
             <h1 className="text-4xl md:text-5xl font-bold tracking-tighter text-transparent bg-clip-text bg-gradient-to-b from-white to-zinc-500 animate-in fade-in duration-700">
-              HiddenTalk.
+              SpeakFreely.
             </h1>
             <p className="text-zinc-400 text-sm leading-relaxed max-w-sm mx-auto">
-              Share a link to chat with up to two others. Rooms expire after 30 minutes.
+              Start a room and share the link with up to four friends. No account needed.
             </p>
           </div>
 
           <div className="session-panel bg-zinc-900/30 backdrop-blur-sm border border-zinc-800 rounded-xl p-1 shadow-2xl">
             <div className="bg-black/40 rounded-lg p-4 sm:p-6 space-y-5 sm:space-y-6 border border-white/5">
               <div className="space-y-2">
-                <span className="block text-xs uppercase font-bold text-zinc-400 tracking-wider pl-1">Identified As</span>
+                <span className="block text-xs uppercase font-bold text-zinc-400 tracking-wider pl-1">Your nickname</span>
                 {!username ? (
                   <div className="flex items-center gap-3 p-3 bg-zinc-900 border border-zinc-800 rounded-lg group transition-colors">
                     <div className="w-8 h-8 rounded bg-zinc-800 animate-pulse flex items-center justify-center text-transparent font-bold text-xs shadow-sm">
@@ -130,11 +128,11 @@ export default function Home() {
                         <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle>
                         <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
                       </svg>
-                      <span className="text-sm">Initializing...</span>
+                      <span className="text-sm">Starting room…</span>
                     </>
                   ) : (
                     <>
-                      <span className="text-sm tracking-tight">Initialize Session</span>
+                      <span className="text-sm tracking-tight">Start a chat</span>
                       <svg className="w-3.5 h-3.5 group-hover:translate-x-0.5 transition-transform" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M14 5l7 7m0 0l-7 7m7-7H3" /></svg>
                     </>
                   )}
@@ -146,13 +144,13 @@ export default function Home() {
           <div className="home-features grid grid-cols-3 gap-1 sm:gap-2 px-1 sm:px-2 select-none">
             <div className="text-center space-y-1">
               <div className="mx-auto w-8 h-8 rounded-full bg-zinc-900 border border-zinc-800 flex items-center justify-center text-zinc-400 mb-2">
-                <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" /></svg>
+                <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M10 13a5 5 0 007.5.5l3-3a5 5 0 00-7-7l-1.7 1.7M14 11a5 5 0 00-7.5-.5l-3 3a5 5 0 007 7l1.7-1.7" /></svg>
               </div>
               <p className="text-xs text-zinc-400 font-medium">Invite link</p>
             </div>
             <div className="text-center space-y-1">
               <div className="mx-auto w-8 h-8 rounded-full bg-zinc-900 border border-zinc-800 flex items-center justify-center text-zinc-400 mb-2">
-                <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" /></svg>
+                <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M21 12a9 9 0 11-18 0 9 9 0 1118 0M12 7v5l3 2" /></svg>
               </div>
               <p className="text-xs text-zinc-400 font-medium">30 minutes</p>
             </div>
@@ -166,9 +164,7 @@ export default function Home() {
         </div>
       </main>
 
-      <footer className="shrink-0 w-full py-4 sm:py-6 text-center z-10 pl-[env(safe-area-inset-left,0px)] pr-[env(safe-area-inset-right,0px)] pb-[calc(1rem+env(safe-area-inset-bottom,0px))] sm:pb-[calc(1.5rem+env(safe-area-inset-bottom,0px))]">
-        <p className="text-xs text-zinc-600 font-mono select-none">UI // V2.0</p>
-      </footer>
+
     </div>
   );
 }

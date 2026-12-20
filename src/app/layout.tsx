@@ -15,7 +15,8 @@ const geistMono = Geist_Mono({
 
 export const metadata: Metadata = {
   title: "HiddenTalk",
-  description: "Realtime chat using Next.js, Redis & ElysiaJS",
+  description: "Share a temporary chat room with up to four friends.",
+  icons: { icon: "/hiddentalk.svg" },
 };
 
 export const viewport: Viewport = {
