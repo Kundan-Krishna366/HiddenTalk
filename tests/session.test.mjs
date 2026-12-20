@@ -1,4 +1,3 @@
-// Run against a local Next server with a disposable Redis database.
 import { test } from "node:test"
 import assert from "node:assert/strict"
 
@@ -46,7 +45,6 @@ test("create, chat, join concurrently, reload and close", async (t) => {
   assert.equal(history.username, names[0])
   assert.equal(history.messages[0].text, message.text)
   assert.ok(!("token" in history.messages[0]))
-  // Connect after the first send to cover the join-to-subscription gap.
   const controller = new AbortController()
   const stream = await fetch(base + "/api/realtime?channel=" + room.roomId, {
     headers: { cookie: guest },

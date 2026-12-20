@@ -21,8 +21,6 @@ export async function GET(request: NextRequest) {
   const connected = await redis.hget<string[]>(`meta:${channel}`, "connected")
   if (!connected?.includes(token)) return new Response("Forbidden", { status: 403 })
 
-  // The initial client timestamp can miss events between join and subscription.
-  // Replay a short overlap, deduplicated by message ID. Preserve real cursors.
   const key = `last_ack_${channel}`
   const cursor = url.searchParams.get(key)
   if (!cursor || /^\d+$/.test(cursor)) {

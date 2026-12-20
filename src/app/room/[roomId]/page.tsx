@@ -1,8 +1,10 @@
 "use client";
+import { useChatScroll } from "@/hooks/use-chat-scroll";
+import { useChatViewport } from "@/hooks/use-chat-viewport";
 import { api } from "@/lib/eden";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useParams, useRouter } from "next/navigation";
-import { useCallback, useEffect, useState, useRef } from "react";
+import { useCallback, useEffect, useLayoutEffect, useState, useRef } from "react";
 import { useUsername } from "@/hooks/use-username";
 import { useRealtime } from "@/lib/realtime-client";
 import type { Message } from "@/lib/realtime";
@@ -60,24 +62,28 @@ const RoomPage = () => {
   const queryClient = useQueryClient();
   const {username: suggestedName} = useUsername();
   const [input,setInput] = useState("");
-  const inputRef = useRef<HTMLInputElement>(null);
-  const bottomRef = useRef<HTMLDivElement>(null); 
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+  const viewport = useChatViewport()
+  const closeDialog = useRef<HTMLDialogElement>(null)
   const [copyStatus,setCopyStatus] = useState("Copy link");
   
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const lastSubmitTime = useRef(0);
-  const isFirstLoad = useRef(true);
-  const preserveScroll = useRef(false);
-
   const [typingUsers, setTypingUsers] = useState<Set<string>>(new Set());
   const isTypingRef = useRef(false);
   const typingTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
-    if (inputRef.current && window.innerWidth >= 768) {
+    if (inputRef.current && matchMedia("(pointer: fine) and (min-width: 768px)").matches) {
       inputRef.current.focus();
     }
   }, []);
+
+  useLayoutEffect(() => {
+    const field = inputRef.current
+    if (!field || CSS.supports("field-sizing", "content")) return
+    field.style.height = "auto"
+    field.style.height = field.scrollHeight + 2 + "px"
+  }, [input])
 
   const {data: roomData, isPending: isRoomPending} = useQuery({
     queryKey: ["messages", roomId],
@@ -97,13 +103,12 @@ const RoomPage = () => {
   const username = roomData?.username ?? "";
   const messages = roomData;
 
-  useEffect(() => {
-    if (!isSubmitting && inputRef.current) {
-      if (window.innerWidth >= 768 || document.activeElement === inputRef.current) {
-        inputRef.current.focus();
-      }
-    }
-  }, [isSubmitting]);
+  const typingLabel = (() => {
+    const names = Array.from(typingUsers)
+    if (!names.length) return null
+    return names.length === 1 ? names[0] + " is typing" : names.join(" and ") + " are typing"
+  })()
+  const { list, onScroll, jumpToLatest, beforePrepend, away } = useChatScroll(roomData?.messages.at(-1)?.id, roomData?.firstIndex, typingLabel)
 
   const sendTypingStatus = useCallback((isTyping: boolean, keepalive = false) => {
     fetch(`/api/room/typing?roomId=${roomId}`, {
@@ -136,27 +141,6 @@ const RoomPage = () => {
     };
   }, [stopTyping]);
 
-  useEffect(() => {
-    if (bottomRef.current && messages?.messages) {
-      if (preserveScroll.current) {
-        preserveScroll.current = false
-        return
-      }
-      if (isFirstLoad.current) {
-        bottomRef.current.scrollIntoView({ behavior: "auto" });
-        isFirstLoad.current = false;
-      } else {
-        bottomRef.current.scrollIntoView({ behavior: "smooth" });
-      }
-    }
-  }, [messages?.messages]);
-
-  useEffect(() => {
-    if (bottomRef.current && typingUsers.size > 0) {
-      bottomRef.current.scrollIntoView({ behavior: "smooth" });
-    }
-  }, [typingUsers]);
-
   const older = useMutation({
     mutationFn: async () => {
       const before = roomData?.firstIndex ?? 0
@@ -165,7 +149,7 @@ const RoomPage = () => {
       return response.data
     },
     onSuccess: (page) => {
-      preserveScroll.current = true
+      beforePrepend()
       queryClient.setQueryData<RoomBootstrap>(["messages", roomId], old => old && ({
         ...old,
         firstIndex: page.firstIndex,
@@ -198,8 +182,6 @@ const RoomPage = () => {
       };
       
       queryClient.setQueryData<RoomBootstrap>(["messages", roomId], (old) => {
-        // The query cache is the complete room bootstrap, not a messages-only
-        // cache. Preserve ttl so an optimistic update cannot remount the timer.
         if (!old) return old;
         return {
           ...old,
@@ -306,30 +288,25 @@ const RoomPage = () => {
   };
 
   const handleSendMessage = () => {
-    const now = Date.now()
-    
-    if (now - lastSubmitTime.current < 500) {
-      return
-    }
-    
     const trimmedInput = input.trim()
     if (!trimmedInput || !roomData || isSubmitting) return
     
-    lastSubmitTime.current = now;
+    jumpToLatest()
+    inputRef.current?.focus({ preventScroll: true })
     setInput(""); 
     setIsSubmitting(true);
     stopTyping(); 
     sendMessage({text: trimmedInput, clientId: crypto.randomUUID()});
   }
 
-  const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === "Enter" && !e.shiftKey) {
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
       e.preventDefault()
       handleSendMessage()
     }
   }
 
-  const handleInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleInputChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
     setInput(e.target.value);
 
     if (e.target.value.trim().length === 0) {
@@ -357,17 +334,20 @@ const RoomPage = () => {
     };
   }, [sendTypingStatus]);
 
-  const typingLabel = (() => {
-    const names = Array.from(typingUsers);
-    if (names.length === 0) return null;
-    if (names.length === 1) return `${names[0]} is typing`;
-    if (names.length === 2) return `${names[0]} and ${names[1]} are typing`;
-    return `${names.length} people are typing`;
-  })();
-
-  return( 
-    <div className="flex h-[100dvh] flex-col bg-black text-zinc-100 font-sans selection:bg-white selection:text-black">
-      <header className="shrink-0 h-12 sm:h-14 border-b border-zinc-900 bg-black/80 backdrop-blur-xl flex items-center justify-between px-4 md:px-6 z-20">
+  return (
+    <div ref={viewport} className="chat-screen fixed inset-x-0 top-0 flex h-screen h-dvh flex-col overflow-hidden bg-black text-zinc-100 font-sans selection:bg-white selection:text-black">
+      <dialog ref={closeDialog} aria-labelledby="close-title" className="m-auto w-[min(22rem,92vw)] max-h-[90dvh] rounded-2xl border border-zinc-700 bg-zinc-950 text-white p-5 backdrop:bg-black/75">
+        <h2 id="close-title" className="text-lg font-semibold">Close this room?</h2>
+        <p className="mt-2 text-sm text-zinc-300">This ends the chat for everyone and deletes the room’s messages.</p>
+        <div className="mt-5 flex gap-3">
+          <button className="min-h-11 flex-1 rounded-lg bg-zinc-800" onClick={() => closeDialog.current?.close()}>Cancel</button>
+          <button className="min-h-11 flex-1 rounded-lg bg-red-700 font-medium" onClick={() => {
+            closeDialog.current?.close()
+            destroyRoom()
+          }}>Close room</button>
+        </div>
+      </dialog>
+      <header className="shrink-0 h-14 border-b border-zinc-900 bg-black/80 backdrop-blur-xl flex items-center justify-between px-4 md:px-6 z-20">
         <div className="flex items-center gap-2 sm:gap-6">
           <button 
             onClick={() => router.push('/')}
@@ -383,15 +363,15 @@ const RoomPage = () => {
           </div>
         </div>
 
-        <div className="flex items-center gap-1.5 sm:gap-2">
+        <div className="room-actions flex items-center gap-1.5 sm:gap-2">
           <button 
             onClick={copyLink}
             aria-label={copyStatus}
             title={copyStatus}
-            className="group flex items-center justify-center w-8 h-8 sm:w-auto sm:h-auto sm:px-3 sm:py-1.5 text-[10px] font-medium uppercase tracking-wider text-zinc-500 hover:text-white bg-zinc-900/50 hover:bg-zinc-900 rounded border border-zinc-800/50 hover:border-zinc-800 transition-all focus:outline-none focus:ring-2 focus:ring-zinc-800 relative cursor-pointer"
+            className="copy-action group flex items-center justify-center w-8 h-8 sm:w-auto sm:h-auto sm:px-3 sm:py-1.5 text-[10px] font-medium uppercase tracking-wider text-zinc-500 hover:text-white bg-zinc-900/50 hover:bg-zinc-900 rounded border border-zinc-800/50 hover:border-zinc-800 transition-all focus:outline-none focus:ring-2 focus:ring-zinc-800 relative cursor-pointer"
           >
-            <svg className="w-3.5 h-3.5 text-zinc-600 group-hover:text-zinc-300" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z" /></svg>
-            <span className="hidden sm:inline ml-1.5">{copyStatus}</span>
+            <svg className="w-3.5 h-3.5 text-zinc-300 group-hover:text-zinc-300" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z" /></svg>
+            <span aria-live="polite" className="copy-label ml-1.5">{copyStatus}</span>
           </button>
           
           <div className="h-4 w-px bg-zinc-900 mx-0.5"></div>
@@ -407,11 +387,11 @@ const RoomPage = () => {
           <div className="h-4 w-px bg-zinc-900 mx-0.5"></div>
 
           <button 
-            onClick={() => destroyRoom()} 
+            onClick={() => closeDialog.current?.showModal()}
             disabled={!roomData || isDestroying}
             aria-label="Close session and purge data"
             title="Close Room"
-            className="flex items-center justify-center w-8 h-8 sm:w-auto sm:h-auto sm:px-3 sm:py-1.5 text-[10px] font-medium uppercase tracking-wider text-red-500 hover:text-red-400 bg-red-950/20 hover:bg-red-900/30 rounded border border-red-900/30 hover:border-red-800/50 transition-all focus:outline-none focus:ring-2 focus:ring-red-900 relative cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+            className="close-action flex items-center justify-center w-8 h-8 sm:w-auto sm:h-auto sm:px-3 sm:py-1.5 text-[10px] font-medium uppercase tracking-wider text-red-500 hover:text-red-400 bg-red-950/20 hover:bg-red-900/30 rounded border border-red-900/30 hover:border-red-800/50 transition-all focus:outline-none focus:ring-2 focus:ring-red-900 relative cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
           >
             {isDestroying ? (
               <svg className="w-3.5 h-3.5 animate-spin" fill="none" viewBox="0 0 24 24"><circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle><path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path></svg>
@@ -423,7 +403,9 @@ const RoomPage = () => {
         </div>
       </header>
 
-      <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain bg-black relative p-4 md:p-6">
+      <div className="relative flex-1 min-h-0">
+        <div ref={list} onScroll={onScroll} role="log" aria-label="Messages"
+          className="chat-log h-full overflow-y-auto overflow-x-hidden overscroll-contain bg-black relative p-3 md:p-6">
         <div className="absolute inset-0 bg-[linear-gradient(to_right,#18181b_1px,transparent_1px),linear-gradient(to_bottom,#18181b_1px,transparent_1px)] bg-[size:4rem_4rem] [mask-image:radial-gradient(ellipse_60%_50%_at_50%_0%,#000_70%,transparent_100%)] pointer-events-none opacity-50"></div>
         
         <div className="max-w-3xl mx-auto space-y-3 sm:space-y-4 md:space-y-6 landscape:space-y-2.5 relative z-10">
@@ -445,17 +427,17 @@ const RoomPage = () => {
               </div>
             </div>
           ) : messages?.messages?.length === 0 ? (
-            <div className="flex flex-col items-center justify-center py-12 sm:py-32 text-center select-none animate-in fade-in duration-300">
+            <div className="empty-chat flex flex-col items-center justify-center py-12 sm:py-32 text-center select-none animate-in fade-in duration-300">
               <div className="w-12 h-12 bg-zinc-900/50 rounded-lg flex items-center justify-center mb-4 border border-zinc-800">
                 <svg className="w-5 h-5 text-zinc-600" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M8 12h.01M12 12h.01M16 12h.01M21 12c0 4.418-4.03 8-9 8a9.863 9.863 0 01-4.255-.949L3 20l1.395-3.72C3.512 15.042 3 13.574 3 12c0-4.418 4.03-8 9-8s9 3.582 9 8z" /></svg>
               </div>
               <h3 className="text-sm font-medium text-white tracking-tight">Chat Room • Max 3 Users</h3>
-              <p className="text-xs text-zinc-500 mt-2 max-w-[200px] leading-relaxed">Only share this link with people you trust. Messages are not end-to-end encrypted.</p>
+              <p className="text-sm text-zinc-400 mt-2 max-w-[300px] leading-relaxed">Only share this link with people you trust. Messages are not end-to-end encrypted.</p>
             </div>
           ) : null}
 
           {!!roomData?.firstIndex && (
-            <button className="mx-auto block text-xs text-zinc-400 hover:text-white"
+            <button className="mx-auto block min-h-11 text-sm text-zinc-400 hover:text-white"
               disabled={older.isPending} onClick={() => older.mutate()}>
               {older.isPending ? "Loading…" : older.isError ? "Retry earlier messages" : "Load earlier messages"}
             </button>
@@ -465,7 +447,7 @@ const RoomPage = () => {
               key={msg.id} 
               className={`flex gap-2 sm:gap-3 group ${msg.sender === username ? 'flex-row-reverse' : 'flex-row'}`}
             >
-              <div className={`flex-shrink-0 w-7 h-7 sm:w-8 sm:h-8 rounded flex items-center justify-center text-[9px] sm:text-[10px] font-bold border transition-colors ${
+              <div className={`flex-shrink-0 w-7 h-7 sm:w-8 sm:h-8 rounded flex items-center justify-center text-xs font-bold border transition-colors ${
                 msg.sender === username 
                   ? "bg-white text-black border-white" 
                   : "bg-zinc-950 text-zinc-400 border-zinc-800 group-hover:border-zinc-700"
@@ -473,15 +455,15 @@ const RoomPage = () => {
                 {msg.sender.charAt(0).toUpperCase()}
               </div>
 
-              <div className={`flex flex-col max-w-[88%] sm:max-w-[80%] md:max-w-[70%] ${msg.sender === username ? 'items-end' : 'items-start'}`}>
+              <div className={`flex flex-col min-w-0 max-w-[85%] sm:max-w-[80%] md:max-w-[70%] ${msg.sender === username ? 'items-end' : 'items-start'}`}>
                 <div className="flex items-baseline gap-1.5 sm:gap-2 mb-0.5 sm:mb-1 px-0.5 select-none">
-                  <span className={`text-[9px] sm:text-[10px] font-semibold truncate max-w-[120px] sm:max-w-[200px] ${msg.sender === username ? "text-white" : "text-zinc-400"}`} title={msg.sender === username ? "You" : msg.sender}>
+                  <span className={`text-xs font-semibold truncate max-w-[120px] sm:max-w-[200px] ${msg.sender === username ? "text-white" : "text-zinc-400"}`} title={msg.sender === username ? "You" : msg.sender}>
                     {msg.sender === username ? "You" : msg.sender}
                   </span>
-                  <span className="text-[8px] sm:text-[9px] font-mono text-zinc-600">{formatMessageTime(msg.timestamp)}</span>
+                  <span className="text-xs font-mono text-zinc-400">{formatMessageTime(msg.timestamp)}</span>
                 </div>
                 
-                <div className={`px-3 py-2 sm:px-4 sm:py-2.5 rounded-lg text-sm leading-relaxed border transition-all break-words whitespace-pre-wrap ${
+                <div className={`px-3 py-2 sm:px-4 sm:py-2.5 rounded-lg max-w-full text-base leading-snug border [overflow-wrap:anywhere] whitespace-pre-wrap ${
                   msg.sender === username 
                     ? "bg-white text-black border-white shadow-[0_0_15px_rgba(255,255,255,0.1)]" 
                     : "bg-zinc-900/80 text-zinc-200 border-zinc-800"
@@ -494,11 +476,11 @@ const RoomPage = () => {
 
           {typingLabel && (
             <div className="flex gap-2 sm:gap-3 items-end animate-in fade-in duration-200">
-              <div className="flex-shrink-0 w-7 h-7 sm:w-8 sm:h-8 rounded flex items-center justify-center text-[9px] sm:text-[10px] font-bold border bg-zinc-950 text-zinc-400 border-zinc-800">
+              <div className="flex-shrink-0 w-7 h-7 sm:w-8 sm:h-8 rounded flex items-center justify-center text-xs font-bold border bg-zinc-950 text-zinc-400 border-zinc-800">
                 {Array.from(typingUsers)[0]?.charAt(0).toUpperCase()}
               </div>
               <div className="flex flex-col items-start">
-                <span className="text-[9px] sm:text-[10px] font-medium text-zinc-500 mb-0.5 sm:mb-1 px-0.5 select-none">
+                <span className="text-xs font-medium text-zinc-400 [overflow-wrap:anywhere] mb-0.5 sm:mb-1 px-0.5 select-none">
                   {typingLabel}
                 </span>
                 <div className="px-3 py-2.5 sm:px-4 sm:py-3 rounded-lg border bg-zinc-900/80 border-zinc-800 flex items-center gap-1">
@@ -510,8 +492,13 @@ const RoomPage = () => {
             </div>
           )}
 
-          <div ref={bottomRef} />
         </div>
+        </div>
+        {away && (
+          <button type="button" onClick={jumpToLatest} className="absolute bottom-2 left-1/2 -translate-x-1/2 rounded-full border border-zinc-600 bg-zinc-900 text-white px-4 min-h-11 text-sm z-10 shadow-lg">
+            Latest ↓
+          </button>
+        )}
       </div>
 
       <footer className="shrink-0 bg-black border-t border-zinc-900 p-4 md:p-6 z-20">
@@ -519,22 +506,25 @@ const RoomPage = () => {
           {closeFailed ? "Could not close this room. Please retry." : "Message failed. Please retry."}
         </p>}
         <div className="max-w-3xl mx-auto flex gap-2 sm:gap-3 items-center">
-          <input 
+          <textarea rows={1}
             ref={inputRef}
             maxLength={1000}
             value={input} 
             onChange={handleInputChange} 
             onKeyDown={handleKeyDown}
-            type="text" 
+            enterKeyHint="send" autoComplete="off"
             placeholder="Write a message..." 
             aria-label="Message input"
-            className="flex-1 bg-zinc-900/50 hover:bg-zinc-900 border border-zinc-800 focus:border-zinc-600 focus:bg-black rounded-lg px-3.5 sm:px-4 text-sm sm:text-base text-white placeholder:text-zinc-600 transition-all outline-none h-10 sm:h-12"
+            className="min-w-0 flex-1 bg-zinc-900/50 hover:bg-zinc-900 border border-zinc-800 focus:border-zinc-600 focus:bg-black rounded-lg px-3.5 sm:px-4 text-base text-white placeholder:text-zinc-400 transition-colors outline-none resize-none min-h-11 py-2.5 leading-[22px]"
           />
           <button 
+            onPointerDown={event => {
+              if (document.activeElement === inputRef.current) event.preventDefault()
+            }}
             onClick={handleSendMessage}
             disabled={!input.trim() || !roomData || isSubmitting}
             aria-label="Send message"
-            className="bg-white hover:bg-zinc-200 text-black rounded-lg transition-colors disabled:bg-zinc-800 disabled:text-zinc-600 disabled:cursor-not-allowed flex items-center justify-center w-10 h-10 sm:w-auto sm:h-auto sm:px-4 sm:min-w-[3rem] sm:self-stretch shrink-0 cursor-pointer focus:outline-none focus:ring-2 focus:ring-zinc-400 focus:ring-offset-2 focus:ring-offset-black"
+            className="bg-white hover:bg-zinc-200 text-black rounded-lg transition-colors disabled:bg-zinc-800 disabled:text-zinc-600 disabled:cursor-not-allowed flex items-center justify-center w-11 h-11 sm:w-auto sm:px-4 sm:min-w-[3rem] self-end shrink-0 cursor-pointer focus:outline-none focus:ring-2 focus:ring-zinc-400 focus:ring-offset-2 focus:ring-offset-black"
           >
             {isSubmitting ? (
               <svg className="w-4 h-4 animate-spin" fill="none" viewBox="0 0 24 24"><circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle><path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path></svg>
@@ -543,8 +533,8 @@ const RoomPage = () => {
             )}
           </button>
         </div>
-        <div className="max-w-3xl mx-auto mt-2 sm:mt-3 text-center select-none landscape:hidden">
-             <p className="text-[10px] font-semibold text-zinc-500 uppercase tracking-wider">## After the timer ends the chat vanishes ##</p>
+        <div className="expiry-note max-w-3xl mx-auto mt-2 sm:mt-3 text-center select-none landscape:hidden">
+             <p className="text-[10px] font-semibold text-zinc-500 uppercase tracking-wider">Messages expire when the timer ends</p>
         </div>
       </footer>
     </div>

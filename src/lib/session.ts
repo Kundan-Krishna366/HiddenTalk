@@ -8,8 +8,6 @@ export const senderSchema = z.string().regex(/^[A-Za-z][A-Za-z0-9_-]{0,29}$/)
 export const sessionBody = z.object({ sender: senderSchema })
 const lifetime = 1800
 
-// Admission, the three-person limit and name assignment must be atomic.
-// Never adopt an unrecognized client cookie as a new session credential.
 const openRoom = `
 local meta, users, history = KEYS[1], KEYS[2], KEYS[3]
 local mode, previous, fresh, name = ARGV[1], ARGV[2], ARGV[3], ARGV[4]
@@ -70,7 +68,6 @@ export async function startSession(request: Request, sender: string, existingRoo
   } as const
 }
 
-// Older rooms may still have a private token attached to each message.
 export function publicMessage({ id, sender, text, timestamp, roomId, clientId }: Message): Message {
   return { id, sender, text, timestamp, roomId, clientId }
 }

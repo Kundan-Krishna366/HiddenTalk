@@ -21,7 +21,6 @@ async function session(request: Request, sender: string, roomId?: string) {
 
 const app = new Elysia({ prefix: "/api" })
   .onError(({ code, status }) => {
-    // Never forward Redis errors or command arguments to the browser.
     if (code === "UNKNOWN" || code === "INTERNAL_SERVER_ERROR") {
       return status(503, { error: "Service temporarily unavailable" })
     }

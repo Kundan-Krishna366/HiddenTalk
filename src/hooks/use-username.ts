@@ -49,7 +49,6 @@ export const useUsername = () => {
                 if (stored && /^[A-Za-z][A-Za-z0-9_-]{0,29}$/.test(stored)) return stored
                 sessionStorage.setItem(STORAGE_KEY, generated)
             } catch {
-                // A browser that blocks session storage can still join a chat.
             }
             return generated
         }

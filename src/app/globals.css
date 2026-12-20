@@ -88,7 +88,105 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
-.overflow-y-auto {
-  scroll-behavior: smooth;
-  -webkit-overflow-scrolling: touch;
+html, body {
+  background: black;
+  color-scheme: dark;
+  -webkit-text-size-adjust: 100%;
+}
+
+button { touch-action: manipulation; }
+.home-screen, .chat-screen { padding-top: env(safe-area-inset-top); }
+.chat-screen {
+  padding-inline: env(safe-area-inset-left) env(safe-area-inset-right);
+  padding-bottom: env(safe-area-inset-bottom);
+}
+.chat-screen[data-keyboard] { padding-bottom: 0; }
+.chat-screen[data-keyboard] .expiry-note { display: none; }
+.chat-screen footer textarea {
+  field-sizing: content;
+  max-height: clamp(44px, 22dvh, 110px);
+  overflow-wrap: anywhere;
+  overscroll-behavior: contain;
+}
+.chat-screen[data-keyboard] textarea { max-height: 88px; }
+.chat-log { overflow-anchor: none; container-type: size; }
+.chat-screen header button { min-height: 44px; min-width: 44px; }
+.chat-screen header button svg { width: 18px; height: 18px; }
+.chat-screen header button[aria-label="HiddenTalk Home"] { min-width: 0; }
+.home-screen main, .home-screen nav > div {
+  padding-inline: max(16px, env(safe-area-inset-left)) max(16px, env(safe-area-inset-right));
+}
+@media (max-width: 767px), (max-height: 550px) {
+  .home-screen { padding-bottom: env(safe-area-inset-bottom); }
+  .home-screen footer, .chat-screen .expiry-note { display: none; }
+  .home-content { gap: clamp(14px, 3.5dvh, 30px); padding-block: 0; }
+  .home-intro p { font-size: 15px; color: #bdbdc6; }
+  .session-panel button span { font-size: 16px; }
+  .session-panel, .chat-screen header, .home-screen nav { backdrop-filter: none; }
+  .chat-screen header { padding-inline: 12px; }
+  .chat-screen .room-actions { gap: 6px; }
+  .chat-screen .room-actions > .w-px { display: none; }
+  .chat-screen .copy-action {
+    width: auto; padding-inline: 9px; color: #f4f4f5; background: #18181b;
+    font-size: 13px; text-transform: none; letter-spacing: normal; border-radius: 9px;
+  }
+  .chat-screen .close-action { border-radius: 9px; color: #ff8585; }
+  .chat-screen header span.font-mono { font-size: 14px; }
+  .chat-screen footer { padding: 10px 12px; }
+  .chat-screen footer button svg { width: 19px; height: 19px; }
+  .chat-screen footer textarea { font-size: 16px; }
+  .chat-screen footer textarea:focus { border-color: #a1a1aa; }
+}
+
+@media (max-width: 359px) {
+  .chat-screen header { padding-inline: 8px; }
+  .chat-screen .copy-action { padding-inline: 6px; }
+  .chat-screen .copy-action svg { display: none; }
+  .chat-screen .room-actions { gap: 4px; }
+}
+@media (max-width: 305px) {
+  .chat-screen .copy-action svg { display: block; }
+  .copy-label { position: absolute; clip-path: inset(50%); }
+}
+
+@media (max-height: 660px) {
+  .home-screen main { padding-block: 8px; }
+  .home-content { gap: 14px; padding-block: 0; }
+  .home-intro h1 { font-size: 32px; margin-bottom: 6px; }
+  .home-intro p { font-size: 14px; line-height: 1.45; }
+  .session-panel > div { padding: 12px; }
+  .session-panel > div > .h-px { display: none; }
+  .session-panel > div > :first-child { margin-bottom: 12px; }
+  .home-features > div > div { display: none; }
+}
+@media (max-height: 510px) {
+  .home-features { display: none; }
+  .home-screen nav { display: none; }
+  .chat-screen header { height: 48px; }
+  .chat-screen footer { padding-block: 5px; }
+}
+@media (orientation: landscape) and (max-height: 510px) and (min-width: 500px) {
+  .home-content {
+    max-width: 760px; display: grid; grid-template-columns: 1fr 1.2fr;
+    align-items: center; column-gap: 20px; row-gap: 10px;
+  }
+  .home-intro { grid-column: 1; grid-row: 1 / span 2; }
+  .session-panel { grid-column: 2; }
+  .session-notice { grid-column: 2; }
+  .session-notice > div { padding: 6px 12px; }
+  .session-notice > div > :first-child { display: none; }
+  .session-panel > div { padding: 9px; }
+  .session-panel > div > :first-child > div { padding-block: 6px; }
+  .session-panel button { padding-block: 11px; }
+}
+@container (max-height: 500px) {
+  .empty-chat { padding-block: clamp(4px, 10cqh, 48px); }
+}
+@container (max-height: 240px) {
+  .empty-chat { padding-block: 4px; }
+  .empty-chat > div { display: none; }
+  .empty-chat p { max-width: 32rem; line-height: 1.35; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0s !important; }
 }

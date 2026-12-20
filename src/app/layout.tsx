@@ -1,4 +1,4 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
 import "./globals.css";
 import {Providers} from "@/components/Providers"
@@ -18,7 +18,9 @@ export const metadata: Metadata = {
   description: "Realtime chat using Next.js, Redis & ElysiaJS",
 };
 
-export const viewport = {
+export const viewport: Viewport = {
+  themeColor: "#000000",
+  interactiveWidget: "resizes-content",
   width: "device-width",
   initialScale: 1,
   viewportFit: "cover",

@@ -3,9 +3,6 @@ import type { Message, Typing } from "./realtime"
 
 type Event = ["chat.message", Message] | ["chat.typing", Typing] | ["chat.destroy", {isDestroyed: true}]
 
-// Commit the message, Upstash Realtime stream entry and notification together.
-// The stream uses the same absolute lifetime as the room, including typing
-// events. A concurrent close must never recreate either copy of the history.
 const commitEvent = `
 local meta, users, history, channel, rate = unpack(KEYS)
 local ttl = redis.call("PTTL", meta)
