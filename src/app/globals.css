@@ -97,6 +97,7 @@ html, body {
 button { touch-action: manipulation; }
 .home-screen, .chat-screen { padding-top: env(safe-area-inset-top); }
 .chat-screen {
+  max-height: 100dvh;
   padding-inline: env(safe-area-inset-left) env(safe-area-inset-right);
   padding-bottom: env(safe-area-inset-bottom);
 }
@@ -108,7 +109,7 @@ button { touch-action: manipulation; }
   overflow-wrap: anywhere;
   overscroll-behavior: contain;
 }
-.chat-screen[data-keyboard] textarea { max-height: 88px; }
+.chat-screen[data-keyboard] textarea { max-height: clamp(44px, 20dvh, 88px); }
 .chat-log { overflow-anchor: none; container-type: size; }
 .chat-screen header button { min-height: 44px; min-width: 44px; }
 .chat-screen header button svg { width: 18px; height: 18px; }
@@ -132,7 +133,24 @@ button { touch-action: manipulation; }
   }
   .chat-screen .close-action { border-radius: 9px; color: #ff8585; }
   .chat-screen header span.font-mono { font-size: 14px; }
-  .chat-screen footer { padding: 10px 12px; }
+  .chat-screen:not([data-keyboard]) { padding-bottom: max(14px, env(safe-area-inset-bottom)); }
+  .chat-screen footer { padding: 10px 12px; border-color: #242427; }
+  .chat-screen footer textarea { border-radius: 22px; background: #18181b; }
+  .chat-screen footer button[aria-label="Send message"] { border-radius: 50%; }
+  .chat-screen footer button[aria-label="Send message"]:disabled { color: #a1a1aa; }
+  .chat-log > .absolute { display: none; }
+  .message-stack[data-active] { min-height: 100%; display: flex; flex-direction: column; }
+  .message-stack[data-active] > :first-child { margin-top: auto; }
+  .message-stack[data-active] > * { margin-bottom: 0; flex-shrink: 0; }
+  .message-stack[data-active] > * + * { margin-top: 13px; }
+  .message-stack .message-row[data-grouped] { margin-top: 4px; }
+  .message-row > :first-child { display: none; }
+  .message-row[data-grouped] .message-meta { display: none; }
+  .message-row .bubble { box-shadow: none; border-radius: 17px; padding: 8px 14px; }
+  .message-row.flex-row-reverse .bubble { border-bottom-right-radius: 5px; }
+  .message-row.flex-row .bubble { border-bottom-left-radius: 5px; background-color: #202024; }
+  .message-row .message-meta { margin-bottom: 4px; padding-inline: 4px; }
+  .message-row .message-meta span:last-child { font-family: inherit; }
   .chat-screen footer button svg { width: 19px; height: 19px; }
   .chat-screen footer textarea { font-size: 16px; }
   .chat-screen footer textarea:focus { border-color: #a1a1aa; }

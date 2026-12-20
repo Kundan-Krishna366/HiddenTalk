@@ -42,17 +42,18 @@ const app = new Elysia({ prefix: "/api" })
   }, { query })
   .delete("/room", async ({ auth, set }) => {
     const code = await publish(auth.roomId, auth.token, "chat.destroy", { isDestroyed: true })
+    if (typeof code !== "number") throw new Error("Invalid response")
     set.status = code
     return { ok: code === 200 }
   }, { query })
   .post("/messages", async ({ auth, body, set }) => {
     const message = { ...body, roomId: auth.roomId, timestamp: Date.now(), id: nanoid() }
     const code = await publish(auth.roomId, auth.token, "chat.message", message)
-    if (code !== 200) {
+    if (typeof code === "number") {
       set.status = code
       return { error: "Message rejected" }
     }
-    return { message }
+    return { message: code }
   }, {
     query,
     body: z.object({
@@ -69,6 +70,7 @@ const app = new Elysia({ prefix: "/api" })
   }, { query: query.extend({ before: z.string().regex(/^[1-9]\d{0,7}$/) }) })
   .post("/room/typing", async ({ auth, body, set }) => {
     const code = await publish(auth.roomId, auth.token, "chat.typing", body)
+    if (typeof code !== "number") throw new Error("Invalid response")
     set.status = code
     return { ok: code === 200 }
   }, { query, body: z.object({ sender: senderSchema, isTyping: z.boolean() }) })

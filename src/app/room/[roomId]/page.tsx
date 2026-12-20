@@ -58,7 +58,13 @@ const RoomPage = () => {
   const params = useParams();
   const roomId = params.roomId as string;
   const router = useRouter();
-  const handleRoomExpiry = useCallback(() => router.push("/?destroyed=true"), [router]);
+  const ended = useRef(false)
+  const handleRoomExpiry = useCallback(() => {
+    if (ended.current) return
+    ended.current = true
+    router.replace("/?destroyed=true")
+  }, [router])
+  useEffect(() => { router.prefetch("/?destroyed=true") }, [router])
   const queryClient = useQueryClient();
   const {username: suggestedName} = useUsername();
   const [input,setInput] = useState("");
@@ -67,9 +73,10 @@ const RoomPage = () => {
   const closeDialog = useRef<HTMLDialogElement>(null)
   const [copyStatus,setCopyStatus] = useState("Copy link");
   
-  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [failed, setFailed] = useState<Set<string>>(new Set());
   const [typingUsers, setTypingUsers] = useState<Set<string>>(new Set());
   const isTypingRef = useRef(false);
+  const typingStart = useRef<ReturnType<typeof setTimeout> | null>(null)
   const typingTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
@@ -120,6 +127,10 @@ const RoomPage = () => {
   }, [roomId, username]);
 
   const stopTyping = useCallback((keepalive = false) => {
+    if (typingStart.current) {
+      clearTimeout(typingStart.current)
+      typingStart.current = null
+    }
     if (typingTimeoutRef.current) {
       clearTimeout(typingTimeoutRef.current);
       typingTimeoutRef.current = null;
@@ -158,82 +169,66 @@ const RoomPage = () => {
     },
   })
 
-  const {mutate: sendMessage, isError: sendFailed} = useMutation({
-    mutationFn: async ({text, clientId}:{text:string; clientId: string}) => {
-      const res = await api.messages.post({
-        sender: username,
-        text,
-        clientId,
-      },{query: { roomId }});
-      const message = res.data && "message" in res.data ? res.data.message : undefined;
-      if (res.error || !message) {
-        throw new Error("Failed to send message");
-      }
-      return message;
+  const acceptMessage = useCallback((message: Message) => {
+    const temporary = message.sender === username && message.clientId ? `temp-${message.clientId}` : null
+    queryClient.setQueryData<RoomBootstrap>(["messages", roomId], old => {
+      if (!old || old.messages.some(m => m.id === message.id)) return old
+      const items = old.messages.slice()
+      const index = items.findIndex(m => m.id === temporary)
+      if (index === -1) items.push(message)
+      else items[index] = message
+      return { ...old, messages: items }
+    })
+    if (temporary) setFailed(previous => {
+      if (!previous.has(temporary)) return previous
+      const next = new Set(previous)
+      next.delete(temporary)
+      return next
+    })
+  }, [queryClient, roomId, username])
+
+  const { mutate: sendMessage } = useMutation({
+    networkMode: "always",
+    mutationFn: async ({ text, clientId }: {text: string, clientId: string}) => {
+      const response = await fetch(`/api/messages?roomId=${roomId}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ sender: username, text, clientId }),
+        signal: AbortSignal.timeout(10000),
+      })
+      if (response.status === 404) handleRoomExpiry()
+      if (!response.ok) throw new Error("Message not confirmed")
+      return (await response.json()).message as Message
     },
-    onMutate: async (newMessage) => {
-      const optimisticMessage: Message = {
-        id: `temp-${newMessage.clientId}`,
-        sender: username,
-        text: newMessage.text,
-        timestamp: Date.now(),
-        roomId,
-        clientId: newMessage.clientId,
-      };
-      
-      queryClient.setQueryData<RoomBootstrap>(["messages", roomId], (old) => {
-        if (!old) return old;
-        return {
-          ...old,
-          messages: [...old.messages, optimisticMessage],
-        };
-      });
-      
-      return { optimisticMessage };
+    onMutate: ({text, clientId}) => {
+      const id = `temp-${clientId}`
+      const draft = { id, sender: username, text, timestamp: Date.now(), roomId, clientId }
+      queryClient.setQueryData<RoomBootstrap>(["messages", roomId], old => {
+        if (!old || old.messages.some(m => m.id === id)) return old
+        return { ...old, messages: [...old.messages, draft] }
+      })
+      setFailed(previous => {
+        if (!previous.has(id)) return previous
+        const next = new Set(previous)
+        next.delete(id)
+        return next
+      })
     },
-    onSuccess: (message, _variables, context) => {
-      queryClient.setQueryData<RoomBootstrap>(["messages", roomId], (old) => {
-        if (!old || old.messages.some((current) => current.id === message.id)) return old;
-        return {
-          ...old,
-          messages: old.messages.map((current) => current.id === context?.optimisticMessage.id ? message : current),
-        };
-      });
-      setIsSubmitting(false);
+    onSuccess: acceptMessage,
+    onError: (_, {clientId}) => {
+      const id = `temp-${clientId}`
+      const room = queryClient.getQueryData<RoomBootstrap>(["messages", roomId])
+      if (room?.messages.some(m => m.id === id)) setFailed(previous => new Set(previous).add(id))
     },
-    onError: (error, variables, context) => {
-      queryClient.setQueryData<RoomBootstrap>(["messages", roomId], (old) => {
-        if (!old) return old;
-        return {
-          ...old,
-          messages: old.messages.filter((message) => message.id !== context?.optimisticMessage.id),
-        };
-      });
-      setInput(current => current || variables.text);
-      setIsSubmitting(false);
-    }
-  });
-  
-  useRealtime({
+  })
+
+  const {status} = useRealtime({
     enabled: !!roomData,
     channels:[roomId],
     events:["chat.message","chat.destroy","chat.typing"],
     onData:({event, data})=>{
       if(event==="chat.message"){
-        queryClient.setQueryData<RoomBootstrap>(["messages", roomId], (old) => {
-          if (!old) return old;
-          const exists = old.messages.some((m) => m.id === data.id);
-          if (exists) return old;
-          const temporaryId = data.sender === username && data.clientId
-            ? `temp-${data.clientId}`
-            : undefined;
-          return {
-            ...old,
-            messages: temporaryId && old.messages.some((message) => message.id === temporaryId)
-              ? old.messages.map((message) => message.id === temporaryId ? data : message)
-              : [...old.messages, data]
-          };
-        });
+        acceptMessage(data)
         setTypingUsers((prev) => {
           if (!prev.has(data.sender)) return prev;
           const next = new Set(prev);
@@ -242,7 +237,7 @@ const RoomPage = () => {
         });
       }
       if(event==="chat.destroy"){
-        router.push("/?destroyed=true");
+        handleRoomExpiry()
       }
       if(event==="chat.typing"){
         if (data.sender === username) return;
@@ -265,15 +260,50 @@ const RoomPage = () => {
     return () => clearTimeout(timeout)
   }, [typingUsers])
 
-  const {mutate:destroyRoom, isPending: isDestroying, isError: closeFailed} = useMutation({
-    mutationFn: async () => {
-      const response = await api.room.delete(null,{query:{roomId}});
-      if (response.error) throw new Error("Could not close room");
-    },
-    onSuccess: () => {
-      router.push("/?destroyed=true");
+  useEffect(() => {
+    if (!username) return
+    const controller = new AbortController()
+    const checkRoom = async () => {
+      if (document.hidden || ended.current) return
+      try {
+        const response = await fetch(`/api/room/bootstrap?roomId=${roomId}`, {
+          signal: controller.signal, cache: "no-store",
+        })
+        if (response.status === 401 || response.status === 404) return handleRoomExpiry()
+        if (!response.ok) return
+        const latest: Pick<RoomBootstrap, "ttl" | "messages"> = await response.json()
+        if (latest.ttl <= 0) return handleRoomExpiry()
+        const current = queryClient.getQueryData<RoomBootstrap>(["messages", roomId])
+        if (!current) return
+        const ids = new Set(current.messages.map(m => m.id))
+        for (const message of latest.messages) {
+          if (!ids.has(message.id)) acceptMessage(message)
+        }
+      } catch {
+        return
+      }
     }
-  });
+    document.addEventListener("visibilitychange", checkRoom)
+    window.addEventListener("online", checkRoom)
+    const timer = status === "error" || status === "disconnected" ? setTimeout(checkRoom, 800) : undefined
+    return () => {
+      clearTimeout(timer)
+      controller.abort()
+      document.removeEventListener("visibilitychange", checkRoom)
+      window.removeEventListener("online", checkRoom)
+    }
+  }, [username, roomId, handleRoomExpiry, acceptMessage, queryClient, status])
+
+  const {mutate:destroyRoom, isPending: isDestroying, isError: closeFailed} = useMutation({
+    networkMode: "always",
+    mutationFn: async () => {
+      const response = await fetch(`/api/room?roomId=${roomId}`, {
+        method: "DELETE", keepalive: true, signal: AbortSignal.timeout(10000),
+      })
+      if (!response.ok && response.status !== 404) throw new Error("Close not confirmed")
+    },
+    onSuccess: handleRoomExpiry,
+  })
 
   const copyLink = async () => {
     try {
@@ -289,13 +319,15 @@ const RoomPage = () => {
 
   const handleSendMessage = () => {
     const trimmedInput = input.trim()
-    if (!trimmedInput || !roomData || isSubmitting) return
+    if (!trimmedInput || !roomData || isDestroying) return
     
     jumpToLatest()
     inputRef.current?.focus({ preventScroll: true })
     setInput(""); 
-    setIsSubmitting(true);
-    stopTyping(); 
+    if (typingStart.current) clearTimeout(typingStart.current)
+    typingStart.current = null
+    if (typingTimeoutRef.current) clearTimeout(typingTimeoutRef.current)
+    isTypingRef.current = false
     sendMessage({text: trimmedInput, clientId: crypto.randomUUID()});
   }
 
@@ -307,6 +339,11 @@ const RoomPage = () => {
   }
 
   const handleInputChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
+    const event = e.nativeEvent as InputEvent
+    if (event.inputType === "insertLineBreak" && !event.isComposing && matchMedia("(pointer: coarse)").matches) {
+      handleSendMessage()
+      return
+    }
     setInput(e.target.value);
 
     if (e.target.value.trim().length === 0) {
@@ -314,9 +351,12 @@ const RoomPage = () => {
       return;
     }
 
-    if (username && !isTypingRef.current) {
-      isTypingRef.current = true;
-      sendTypingStatus(true);
+    if (username && !isTypingRef.current && !typingStart.current) {
+      typingStart.current = setTimeout(() => {
+        typingStart.current = null
+        isTypingRef.current = true
+        sendTypingStatus(true)
+      }, 200)
     }
 
     if (typingTimeoutRef.current) {
@@ -327,15 +367,13 @@ const RoomPage = () => {
     }, TYPING_TIMEOUT_MS);
   }
 
-  useEffect(() => {
-    return () => {
-      if (typingTimeoutRef.current) clearTimeout(typingTimeoutRef.current);
-      if (isTypingRef.current) sendTypingStatus(false, true);
-    };
-  }, [sendTypingStatus]);
-
   return (
     <div ref={viewport} className="chat-screen fixed inset-x-0 top-0 flex h-screen h-dvh flex-col overflow-hidden bg-black text-zinc-100 font-sans selection:bg-white selection:text-black">
+      {isDestroying && (
+        <div role="status" className="absolute inset-0 z-50 flex items-center justify-center bg-black text-zinc-200">
+          Closing room…
+        </div>
+      )}
       <dialog ref={closeDialog} aria-labelledby="close-title" className="m-auto w-[min(22rem,92vw)] max-h-[90dvh] rounded-2xl border border-zinc-700 bg-zinc-950 text-white p-5 backdrop:bg-black/75">
         <h2 id="close-title" className="text-lg font-semibold">Close this room?</h2>
         <p className="mt-2 text-sm text-zinc-300">This ends the chat for everyone and deletes the room’s messages.</p>
@@ -387,7 +425,7 @@ const RoomPage = () => {
           <div className="h-4 w-px bg-zinc-900 mx-0.5"></div>
 
           <button 
-            onClick={() => closeDialog.current?.showModal()}
+            onClick={() => { inputRef.current?.blur(); closeDialog.current?.showModal() }}
             disabled={!roomData || isDestroying}
             aria-label="Close session and purge data"
             title="Close Room"
@@ -408,7 +446,7 @@ const RoomPage = () => {
           className="chat-log h-full overflow-y-auto overflow-x-hidden overscroll-contain bg-black relative p-3 md:p-6">
         <div className="absolute inset-0 bg-[linear-gradient(to_right,#18181b_1px,transparent_1px),linear-gradient(to_bottom,#18181b_1px,transparent_1px)] bg-[size:4rem_4rem] [mask-image:radial-gradient(ellipse_60%_50%_at_50%_0%,#000_70%,transparent_100%)] pointer-events-none opacity-50"></div>
         
-        <div className="max-w-3xl mx-auto space-y-3 sm:space-y-4 md:space-y-6 landscape:space-y-2.5 relative z-10">
+        <div data-active={!!messages?.messages.length || undefined} className="message-stack max-w-3xl mx-auto space-y-3 sm:space-y-4 md:space-y-6 landscape:space-y-2.5 relative z-10">
           {isRoomPending ? (
             <div className="flex flex-col gap-4 animate-pulse py-12">
               <div className="flex gap-3 items-center">
@@ -442,10 +480,11 @@ const RoomPage = () => {
               {older.isPending ? "Loading…" : older.isError ? "Retry earlier messages" : "Load earlier messages"}
             </button>
           )}
-          {messages?.messages?.map((msg) => (
+          {messages?.messages?.map((msg, index) => (
             <div 
-              key={msg.id} 
-              className={`flex gap-2 sm:gap-3 group ${msg.sender === username ? 'flex-row-reverse' : 'flex-row'}`}
+              data-grouped={index > 0 && messages.messages[index - 1].sender === msg.sender && Math.abs(messages.messages[index - 1].timestamp - msg.timestamp) < 60000 || undefined}
+              key={msg.clientId ? msg.sender + msg.clientId : msg.id}
+              className={`message-row flex gap-2 sm:gap-3 group ${msg.sender === username ? 'flex-row-reverse' : 'flex-row'}`}
             >
               <div className={`flex-shrink-0 w-7 h-7 sm:w-8 sm:h-8 rounded flex items-center justify-center text-xs font-bold border transition-colors ${
                 msg.sender === username 
@@ -456,20 +495,28 @@ const RoomPage = () => {
               </div>
 
               <div className={`flex flex-col min-w-0 max-w-[85%] sm:max-w-[80%] md:max-w-[70%] ${msg.sender === username ? 'items-end' : 'items-start'}`}>
-                <div className="flex items-baseline gap-1.5 sm:gap-2 mb-0.5 sm:mb-1 px-0.5 select-none">
+                <div className="message-meta flex items-baseline gap-1.5 sm:gap-2 mb-0.5 sm:mb-1 px-0.5 select-none">
                   <span className={`text-xs font-semibold truncate max-w-[120px] sm:max-w-[200px] ${msg.sender === username ? "text-white" : "text-zinc-400"}`} title={msg.sender === username ? "You" : msg.sender}>
                     {msg.sender === username ? "You" : msg.sender}
                   </span>
                   <span className="text-xs font-mono text-zinc-400">{formatMessageTime(msg.timestamp)}</span>
                 </div>
                 
-                <div className={`px-3 py-2 sm:px-4 sm:py-2.5 rounded-lg max-w-full text-base leading-snug border [overflow-wrap:anywhere] whitespace-pre-wrap ${
+                <div className={`bubble relative px-3 py-2 sm:px-4 sm:py-2.5 rounded-lg max-w-full text-base leading-snug border [overflow-wrap:anywhere] whitespace-pre-wrap ${
                   msg.sender === username 
                     ? "bg-white text-black border-white shadow-[0_0_15px_rgba(255,255,255,0.1)]" 
                     : "bg-zinc-900/80 text-zinc-200 border-zinc-800"
                 }`}>
                   {msg.text}
+                  {msg.id.startsWith("temp-") && !failed.has(msg.id) && (
+                    <span role="status" aria-label="Sending" className="absolute -left-5 bottom-2 text-sm text-zinc-400">◷</span>
+                  )}
                 </div>
+                {msg.id.startsWith("temp-") && msg.clientId && failed.has(msg.id) && (
+                  <button className="min-h-11 text-sm text-red-300" onClick={() => sendMessage({text: msg.text, clientId: msg.clientId!})}>
+                    Unconfirmed · Retry
+                  </button>
+                )}
               </div>
             </div>
           ))}
@@ -502,9 +549,10 @@ const RoomPage = () => {
       </div>
 
       <footer className="shrink-0 bg-black border-t border-zinc-900 p-4 md:p-6 z-20">
-        {(closeFailed || sendFailed) && <p role="alert" className="text-center text-sm text-red-400 mb-2">
-          {closeFailed ? "Could not close this room. Please retry." : "Message failed. Please retry."}
-        </p>}
+        {closeFailed && <p role="alert" className="text-center text-sm text-red-400 mb-2">Close not confirmed. Please retry.</p>}
+        {(status === "error" || status === "disconnected") && <div className="text-center text-xs text-amber-300">
+          {status === "error" ? <button className="min-h-11" onClick={() => window.location.reload()}>Reconnect to chat</button> : "Reconnecting…"}
+        </div>}
         <div className="max-w-3xl mx-auto flex gap-2 sm:gap-3 items-center">
           <textarea rows={1}
             ref={inputRef}
@@ -522,15 +570,11 @@ const RoomPage = () => {
               if (document.activeElement === inputRef.current) event.preventDefault()
             }}
             onClick={handleSendMessage}
-            disabled={!input.trim() || !roomData || isSubmitting}
+            disabled={!input.trim() || !roomData || isDestroying}
             aria-label="Send message"
             className="bg-white hover:bg-zinc-200 text-black rounded-lg transition-colors disabled:bg-zinc-800 disabled:text-zinc-600 disabled:cursor-not-allowed flex items-center justify-center w-11 h-11 sm:w-auto sm:px-4 sm:min-w-[3rem] self-end shrink-0 cursor-pointer focus:outline-none focus:ring-2 focus:ring-zinc-400 focus:ring-offset-2 focus:ring-offset-black"
           >
-            {isSubmitting ? (
-              <svg className="w-4 h-4 animate-spin" fill="none" viewBox="0 0 24 24"><circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle><path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path></svg>
-            ) : (
-              <svg className="w-4 h-4 transform rotate-90" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 19l9 2-9-18-9 18 9-2zm0 0v-8" /></svg>
-            )}
+            <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 19V5m-7 7 7-7 7 7" /></svg>
           </button>
         </div>
         <div className="expiry-note max-w-3xl mx-auto mt-2 sm:mt-3 text-center select-none landscape:hidden">

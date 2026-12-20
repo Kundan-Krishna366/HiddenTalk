@@ -23,7 +23,7 @@ export const viewport: Viewport = {
   interactiveWidget: "resizes-content",
   width: "device-width",
   initialScale: 1,
-  viewportFit: "cover",
+  viewportFit: "auto",
 };
 
 export default function RootLayout({

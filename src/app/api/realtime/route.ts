@@ -26,5 +26,9 @@ export async function GET(request: NextRequest) {
   if (!cursor || /^\d+$/.test(cursor)) {
     url.searchParams.set(key, String(Date.now() - 15000))
   }
-  return subscribe(new Request(url, { signal: request.signal }))
+  const response = await subscribe(new Request(url, { signal: request.signal }))
+  if (!response) return new Response(null, { status: 503 })
+  response.headers.set("Cache-Control", "private, no-store, no-transform")
+  response.headers.set("X-Accel-Buffering", "no")
+  return response
 }
