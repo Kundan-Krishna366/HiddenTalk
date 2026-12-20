@@ -76,6 +76,6 @@ export async function startSession(request: Request, sender: string, existingRoo
   } as const
 }
 
-export function publicMessage({ id, sender, text, timestamp, roomId, clientId }: Message): Message {
-  return { id, sender, text, timestamp, roomId, clientId }
+export function publicMessage({ id, sender, text, timestamp, roomId, clientId, position }: Message): Message {
+  return { id, sender, text, timestamp, roomId, clientId, position }
 }

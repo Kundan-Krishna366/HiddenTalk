@@ -134,3 +134,34 @@ test("a dropped connection frees one spot after its last heartbeat", async t => 
   assert.equal((await beat(dropped, 1)).status, 401)
   assert.equal((await join()).status, 409)
 })
+
+test("a lost response and a new room cookie cannot duplicate a committed send", async t => {
+  const user = { sender:"RecoveryTest" }
+  const created = await post("room", user)
+  const original = sessionCookie(created)
+  const room = await created.json()
+  const query = "?roomId=" + room.roomId
+  let cookie = original
+  t.after(() => fetch(base + "/api/room" + query, {method:"DELETE", headers:{cookie}}))
+  const body = {...user, text:"reconnect 🐼", clientId:crypto.randomUUID()}
+  const initial = await post("messages" + query, body, cookie)
+  assert.equal(initial.status,200)
+  const saved = await initial.json()
+  assert.equal(saved.message.position,0)
+  const leave = await post("room/presence" + query,{tab:room.tab,active:false,sequence:1},cookie)
+  assert.equal((await leave.json()).active,0)
+  const joined = await post("room/join" + query,user,original)
+  cookie = sessionCookie(joined)
+  assert.notEqual(cookie, original)
+  const session = await joined.json()
+  const results = await Promise.all(Array.from({length:6}, () => post("messages" + query,body,cookie)))
+  for (const r of results) assert.deepEqual(await r.json(),saved)
+  const another = await post("messages" + query,{...body,clientId:crypto.randomUUID()},cookie)
+  assert.equal((await another.json()).message.position,1)
+  const report = await post("room/presence" + query,{tab:session.tab,active:true,sequence:1},cookie)
+  const state = await report.json()
+  assert.equal(state.count,2)
+  assert.equal(state.active,1)
+  const page = await fetch(base + "/api/room/bootstrap" + query + "&after=1",{headers:{cookie}})
+  assert.deepEqual((await page.json()).messages.map(m=>m.position),[1])
+})

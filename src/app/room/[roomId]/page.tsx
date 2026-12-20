@@ -7,11 +7,12 @@ import { useChatViewport } from "@/hooks/use-chat-viewport";
 import { api } from "@/lib/eden";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useParams, useRouter } from "next/navigation";
-import { useCallback, useEffect, useLayoutEffect, useState, useRef } from "react";
+import { useCallback, useEffect, useLayoutEffect, useState, useRef, useSyncExternalStore } from "react";
 import { useUsername } from "@/hooks/use-username";
 import { useRealtime } from "@/lib/realtime-client";
 import { RoomPresence } from "@/components/RoomPresence";
-import type { Message, Presence } from "@/lib/realtime";
+import { createOutbox, type Outbox } from "@/lib/outbox"
+import { useRoomSync } from "@/hooks/use-room-sync"
 import { RealtimeProvider } from "@upstash/realtime/client";
 
 import { openSession, type RoomBootstrap } from "@/lib/open-session";
@@ -60,7 +61,10 @@ function RoomTimer({ ttl, onExpired }: { ttl: number | undefined; onExpired: () 
 
 type VisitKey = readonly ["messages", string, string]
 
-function RoomAccess({ roomId, draft, onDraft }: {
+function RoomAccess({ roomId, draft, onDraft, outbox, rejoin, recovering }: {
+  outbox: Outbox
+  rejoin: () => void
+  recovering: boolean
   roomId: string
   draft: string
   onDraft: (text: string) => void
@@ -72,14 +76,16 @@ function RoomAccess({ roomId, draft, onDraft }: {
   const [phase, setPhase] = useState<"active" | "closing" | "failed" | "closed">(
     () => cache.getQueryData(["closed", roomId]) ? "closed" : "active"
   )
-  const { data, error } = useQuery({
+  const { data, error, failureReason, refetch } = useQuery({
     queryKey,
     initialData: () => cache.getQueryData<RoomBootstrap>(["created", roomId]),
     enabled: !!username && phase === "active",
     queryFn: () => openSession(username, roomId),
+    networkMode: "always",
     staleTime: Infinity,
     gcTime: 0,
-    retry: false,
+    retry: (_, reason) => reason.message !== "room-closed" && (reason.message !== "room-full" || recovering || outbox.getSnapshot().items.length > 0),
+    retryDelay: attempt => Math.min(6000, 1000 * 2 ** attempt),
   })
 
   const closing = useRef(false)
@@ -118,10 +124,11 @@ function RoomAccess({ roomId, draft, onDraft }: {
   }, [cache, roomId])
 
   const finish = useCallback(() => {
+    outbox.clear()
     setPhase("closed")
     cache.setQueryData(["closed", roomId], true)
     clearRoom()
-  }, [cache, clearRoom, roomId])
+  }, [cache, clearRoom, roomId, outbox])
 
   const closeRoom = async () => {
     closing.current = true
@@ -145,6 +152,7 @@ function RoomAccess({ roomId, draft, onDraft }: {
 
   useEffect(() => {
     if (phase === "active" && error && error.message !== "room-full") {
+      if (error.message === "room-closed") outbox.clear()
       router.replace(error.message === "room-closed" ? "/" : "/?error=room-unavailable")
     }
     if (phase !== "closed") return
@@ -156,14 +164,23 @@ function RoomAccess({ roomId, draft, onDraft }: {
       frame = requestAnimationFrame(() => router.replace("/"))
     })
     return () => cancelAnimationFrame(frame)
-  }, [phase, error, router])
+  }, [phase, error, router, outbox])
 
+  if (phase === "active" && !data && (failureReason || recovering) && !error) {
+    return (
+      <main className="grid min-h-dvh place-content-center gap-4 bg-black p-6 text-center text-white">
+        <p role="status">{failureReason?.message === "room-full" ? "Room full. Waiting for a spot…" : "Reconnecting…"}</p>
+        {outbox.getSnapshot().items.length > 0 && <p className="text-sm text-zinc-300">Queued messages will send when you rejoin.</p>}
+        <button className="min-h-11" onClick={() => { outbox.clear(); router.replace("/") }}>Leave room</button>
+      </main>
+    )
+  }
   if (error?.message === "room-full") {
     return (
       <main className="grid min-h-dvh place-content-center gap-4 bg-black p-6 text-center text-white">
         <h1 className="text-xl font-semibold">Room full</h1>
         <p className="text-sm text-zinc-300">All five spots are taken. Try again when someone leaves.</p>
-        <button className="min-h-11 rounded-xl bg-white font-medium text-black" onClick={() => window.location.reload()}>Try again</button>
+        <button className="min-h-11 rounded-xl bg-white font-medium text-black" onClick={() => void refetch()}>Try again</button>
         <button className="min-h-11" onClick={() => router.replace("/")}>Go home</button>
       </main>
     )
@@ -179,13 +196,15 @@ function RoomAccess({ roomId, draft, onDraft }: {
   }
   if (phase !== "active" || !data || error) return null
   return (
-    <RealtimeProvider api={{ url: "/api/realtime", withCredentials: true }}>
-      <RoomPage draft={draft} onDraft={onDraft} roomData={data} queryKey={queryKey} onEnd={finish} onClose={closeRoom} />
+    <RealtimeProvider maxReconnectAttempts={Infinity} api={{ url: "/api/realtime", withCredentials: true }}>
+      <RoomPage outbox={outbox} rejoin={rejoin} draft={draft} onDraft={onDraft} roomData={data} queryKey={queryKey} onEnd={finish} onClose={closeRoom} />
     </RealtimeProvider>
   )
 }
 
-function RoomPage({ roomData, queryKey, onEnd, onClose, draft, onDraft }: {
+function RoomPage({ roomData, queryKey, onEnd, onClose, draft, onDraft, outbox, rejoin }: {
+  outbox: Outbox
+  rejoin: () => void
   draft: string
   onDraft: (text: string) => void
   roomData: RoomBootstrap
@@ -198,7 +217,6 @@ function RoomPage({ roomData, queryKey, onEnd, onClose, draft, onDraft }: {
   const queryClient = useQueryClient()
   const viewport = useChatViewport()
   const closeDialog = useRef<HTMLDialogElement>(null)
-  const [restoreFailed, setRestoreFailed] = useState(false)
   const ended = useRef(false)
   const handleRoomExpiry = useCallback(() => {
     if (ended.current) return
@@ -211,7 +229,14 @@ function RoomPage({ roomData, queryKey, onEnd, onClose, draft, onDraft }: {
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const [copyStatus,setCopyStatus] = useState("Copy link");
   
-  const [failed, setFailed] = useState<Set<string>>(new Set());
+  const { items, retrying } = useSyncExternalStore(outbox.subscribe, outbox.getSnapshot, outbox.getSnapshot)
+  const { presence, stale, updatePresence, acceptMessage, refreshPresence } = useRoomSync(
+    roomData, queryKey, outbox, handleRoomExpiry, rejoin
+  )
+  const messages = [...roomData.messages, ...items.filter(item =>
+    !roomData.messages.some(message => message.clientId === item.clientId)
+  ).map(item => ({ ...item, roomId, sender: username, id: `temp-${item.clientId}` }))]
+
   const [typingUsers, setTypingUsers] = useState<Set<string>>(new Set());
   const isTypingRef = useRef(false);
   const typingStart = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -260,7 +285,7 @@ function RoomPage({ roomData, queryKey, onEnd, onClose, draft, onDraft }: {
     if (!names.length) return null
     return names.length === 1 ? names[0] + " is typing" : names.join(" and ") + " are typing"
   })()
-  const { list, onScroll, jumpToLatest, beforePrepend, away } = useChatScroll(roomData.messages.at(-1)?.id, roomData.firstIndex, typingLabel)
+  const { list, onScroll, jumpToLatest, beforePrepend, away } = useChatScroll(messages.at(-1)?.id, roomData.firstIndex, typingLabel)
 
   const sendTypingStatus = useCallback((isTyping: boolean, keepalive = false) => {
     fetch(`/api/room/typing?roomId=${roomId}`, {
@@ -314,66 +339,12 @@ function RoomPage({ roomData, queryKey, onEnd, onClose, draft, onDraft }: {
     },
   })
 
-  const acceptMessage = useCallback((message: Message) => {
-    const temporary = message.sender === username && message.clientId ? `temp-${message.clientId}` : null
-    queryClient.setQueryData<RoomBootstrap>(queryKey, old => {
-      if (!old || old.messages.some(m => m.id === message.id)) return old
-      const items = old.messages.slice()
-      const index = items.findIndex(m => m.id === temporary)
-      if (index === -1) items.push(message)
-      else items[index] = message
-      return { ...old, messages: items }
-    })
-    if (temporary) setFailed(previous => {
-      if (!previous.has(temporary)) return previous
-      const next = new Set(previous)
-      next.delete(temporary)
-      return next
-    })
-  }, [queryClient, queryKey, username])
-
-  const { mutate: sendMessage } = useMutation({
-    networkMode: "always",
-    mutationFn: async ({ text, clientId }: {text: string, clientId: string}) => {
-      const response = await fetch(`/api/messages?roomId=${roomId}`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ sender: username, text, clientId }),
-        signal: AbortSignal.timeout(10000),
-      })
-      if (response.status === 404) handleRoomExpiry()
-      if (!response.ok) throw new Error("Message not confirmed")
-      return (await response.json()).message as Message
-    },
-    onMutate: ({text, clientId}) => {
-      const id = `temp-${clientId}`
-      const draft = { id, sender: username, text, timestamp: Date.now(), roomId, clientId }
-      queryClient.setQueryData<RoomBootstrap>(queryKey, old => {
-        if (!old || old.messages.some(m => m.id === id)) return old
-        return { ...old, messages: [...old.messages, draft] }
-      })
-      setFailed(previous => {
-        if (!previous.has(id)) return previous
-        const next = new Set(previous)
-        next.delete(id)
-        return next
-      })
-    },
-    onSuccess: acceptMessage,
-    onError: (_, {clientId}) => {
-      const id = `temp-${clientId}`
-      const room = queryClient.getQueryData<RoomBootstrap>(queryKey)
-      if (room?.messages.some(m => m.id === id)) setFailed(previous => new Set(previous).add(id))
-    },
-  })
-
-  const [presence, setPresence] = useState<Presence>()
   const {status} = useRealtime({
     channels:[roomId],
     events:["chat.message","chat.destroy","chat.typing","chat.presence"],
     onData:({event, data})=>{
       if (event === "chat.presence") {
-        setPresence(last => !last || data.version > last.version ? data : last)
+        updatePresence(data)
       }
       if(event==="chat.message"){
         acceptMessage(data)
@@ -408,56 +379,9 @@ function RoomPage({ roomData, queryKey, onEnd, onClose, draft, onDraft }: {
     return () => clearTimeout(timeout)
   }, [typingUsers])
 
-  useLayoutEffect(() => {
-    const screen = viewport.current
-    if (!screen) return
-    let request: AbortController | undefined
-    const checkRoom = async () => {
-      if (ended.current) return
-      request?.abort()
-      if (document.hidden) {
-        closeDialog.current?.close()
-        screen.setAttribute("data-private", "")
-        return
-      }
-      const controller = new AbortController()
-      request = controller
-      const timeout = setTimeout(() => controller.abort(), 8000)
-      try {
-        const response = await fetch(`/api/room/bootstrap?roomId=${roomId}`, {
-          signal: controller.signal, cache: "no-store",
-        })
-        if (response.status === 401 || response.status === 404) return handleRoomExpiry()
-        if (!response.ok) throw new Error("Could not verify room")
-        const latest: Pick<RoomBootstrap, "ttl" | "messages"> = await response.json()
-        if (controller !== request || document.hidden || ended.current) return
-        if (latest.ttl <= 0) return handleRoomExpiry()
-        const current = queryClient.getQueryData<RoomBootstrap>(queryKey)
-        if (!current) return
-        const ids = new Set(current.messages.map(m => m.id))
-        for (const message of latest.messages) {
-          if (!ids.has(message.id)) acceptMessage(message)
-        }
-        screen.removeAttribute("data-private")
-        setRestoreFailed(false)
-      } catch {
-        if (request === controller && screen.hasAttribute("data-private") && !document.hidden) setRestoreFailed(true)
-      } finally {
-        clearTimeout(timeout)
-      }
-    }
-    if (!document.hidden && screen.hasAttribute("data-private")) void checkRoom()
-    document.addEventListener("visibilitychange", checkRoom)
-    window.addEventListener("online", checkRoom)
-    const timer = status === "error" || status === "disconnected" ? setTimeout(checkRoom, 800) : undefined
-    return () => {
-      clearTimeout(timer)
-      request?.abort()
-      request = undefined
-      document.removeEventListener("visibilitychange", checkRoom)
-      window.removeEventListener("online", checkRoom)
-    }
-  }, [viewport, roomId, handleRoomExpiry, acceptMessage, queryClient, queryKey, status])
+  useEffect(() => {
+    if (status === "connected") refreshPresence()
+  }, [status, refreshPresence])
 
   const copyLink = async () => {
     try {
@@ -482,7 +406,7 @@ function RoomPage({ roomData, queryKey, onEnd, onClose, draft, onDraft }: {
     typingStart.current = null
     if (typingTimeoutRef.current) clearTimeout(typingTimeoutRef.current)
     isTypingRef.current = false
-    sendMessage({text: trimmedInput, clientId: crypto.randomUUID()});
+    outbox.enqueue(trimmedInput)
   }
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -523,15 +447,12 @@ function RoomPage({ roomData, queryKey, onEnd, onClose, draft, onDraft }: {
 
   return (
     <div ref={viewport} className="chat-screen fixed inset-x-0 top-0 flex h-screen h-dvh flex-col overflow-hidden bg-black text-zinc-100 font-sans selection:bg-white selection:text-black">
-      {restoreFailed && (
-        <button className="restore-room m-auto min-h-11 text-sm text-zinc-200" onClick={() => window.location.reload()}>
-          Couldn’t reconnect. Tap to retry.
-        </button>
-      )}
       <dialog ref={closeDialog} aria-labelledby="close-title" className="m-auto w-[min(22rem,92vw)] max-h-[90dvh] rounded-2xl border border-zinc-700 bg-zinc-950 text-white p-5 backdrop:bg-black">
         <h2 id="close-title" className="text-lg font-semibold">Leave or close the room?</h2>
         <p className="mt-2 text-sm text-zinc-300">Leaving frees your spot. Closing ends the chat for everyone and deletes all messages.</p>
+        {items.length > 0 && <p className="mt-2 text-sm text-amber-300">Leaving or closing will discard unsent messages.</p>}
         <button className="mt-4 min-h-11 w-full rounded-lg bg-white font-medium text-black" onClick={() => {
+          outbox.clear()
           viewport.current?.setAttribute("data-departing", "")
           closeDialog.current?.close()
           router.replace("/")
@@ -545,6 +466,7 @@ function RoomPage({ roomData, queryKey, onEnd, onClose, draft, onDraft }: {
         <div className="flex items-center gap-2 sm:gap-6">
           <button 
             onClick={() => {
+              outbox.clear()
               viewport.current?.setAttribute("data-departing", "")
               router.replace("/")
             }}
@@ -561,7 +483,7 @@ function RoomPage({ roomData, queryKey, onEnd, onClose, draft, onDraft }: {
         </div>
 
         <div className="room-actions flex items-center gap-1.5 sm:gap-2">
-          <RoomPresence roomId={roomId} tab={roomData.tab} initial={roomData.presence} connected={status === "connected"} update={presence} onEnd={handleRoomExpiry} />
+          <RoomPresence current={presence} stale={stale} />
           <button 
             onClick={copyLink}
             aria-label={copyStatus}
@@ -601,8 +523,8 @@ function RoomPage({ roomData, queryKey, onEnd, onClose, draft, onDraft }: {
           className="chat-log h-full overflow-y-auto overflow-x-hidden overscroll-contain bg-black relative p-3 md:p-6">
         <div className="absolute inset-0 bg-[linear-gradient(to_right,#18181b_1px,transparent_1px),linear-gradient(to_bottom,#18181b_1px,transparent_1px)] bg-[size:4rem_4rem] [mask-image:radial-gradient(ellipse_60%_50%_at_50%_0%,#000_70%,transparent_100%)] pointer-events-none opacity-50"></div>
         
-        <div data-active={!!roomData.messages.length || undefined} className="message-stack max-w-3xl mx-auto space-y-3 sm:space-y-4 md:space-y-6 landscape:space-y-2.5 relative z-10">
-          {roomData.messages.length === 0 ? (
+        <div data-active={!!messages.length || undefined} className="message-stack max-w-3xl mx-auto space-y-3 sm:space-y-4 md:space-y-6 landscape:space-y-2.5 relative z-10">
+          {messages.length === 0 ? (
             <div className="empty-chat flex flex-col items-center justify-center py-12 sm:py-32 text-center select-none animate-in fade-in duration-300">
               <span className="brand-mark mb-3" aria-hidden="true" />
               <h3 className="text-lg font-semibold tracking-tight text-white">Your room is ready</h3>
@@ -616,9 +538,9 @@ function RoomPage({ roomData, queryKey, onEnd, onClose, draft, onDraft }: {
               {older.isPending ? "Loading…" : older.isError ? "Retry earlier messages" : "Load earlier messages"}
             </button>
           )}
-          {roomData.messages.map((msg, index) => (
+          {messages.map((msg, index) => (
             <div 
-              data-grouped={index > 0 && roomData.messages[index - 1].sender === msg.sender && Math.abs(roomData.messages[index - 1].timestamp - msg.timestamp) < 60000 || undefined}
+              data-grouped={index > 0 && messages[index - 1].sender === msg.sender && Math.abs(messages[index - 1].timestamp - msg.timestamp) < 60000 || undefined}
               key={msg.clientId ? msg.sender + msg.clientId : msg.id}
               className={`message-row flex gap-2 sm:gap-3 group ${msg.sender === username ? 'flex-row-reverse' : 'flex-row'}`}
             >
@@ -644,15 +566,10 @@ function RoomPage({ roomData, queryKey, onEnd, onClose, draft, onDraft }: {
                     : "bg-zinc-900/80 text-zinc-200 border-zinc-800"
                 }`}>
                   {msg.text}
-                  {msg.id.startsWith("temp-") && !failed.has(msg.id) && (
+                  {msg.id.startsWith("temp-") && (
                     <span role="status" aria-label="Sending" className="absolute -left-5 bottom-2 text-sm text-zinc-400">◷</span>
                   )}
                 </div>
-                {msg.id.startsWith("temp-") && msg.clientId && failed.has(msg.id) && (
-                  <button className="min-h-11 text-sm text-red-300" onClick={() => sendMessage({text: msg.text, clientId: msg.clientId!})}>
-                    Unconfirmed · Retry
-                  </button>
-                )}
               </div>
             </div>
           ))}
@@ -685,9 +602,11 @@ function RoomPage({ roomData, queryKey, onEnd, onClose, draft, onDraft }: {
       </div>
 
       <footer className="shrink-0 bg-black border-t border-zinc-900 p-4 md:p-6 z-20">
-        {(status === "error" || status === "disconnected") && <div className="text-center text-xs text-amber-300">
-          {status === "error" ? <button className="min-h-11" onClick={() => window.location.reload()}>Reconnect to chat</button> : "Reconnecting…"}
-        </div>}
+        {(retrying || stale || status === "error" || status === "disconnected") && (
+          <div role="status" className="pb-1 text-center text-xs text-amber-300">
+            {items.length ? `${items.length} queued · Retrying automatically…` : "Reconnecting…"}
+          </div>
+        )}
         <div className="max-w-3xl mx-auto flex gap-2 sm:gap-3 items-center">
           <textarea rows={1}
             ref={inputRef}
@@ -721,6 +640,9 @@ function RoomPage({ roomData, queryKey, onEnd, onClose, draft, onDraft }: {
 }
 
 function RoomVisit({ roomId }: { roomId: string }) {
+  const [outbox] = useState(() => createOutbox(roomId))
+  const [visit, setVisit] = useState(0)
+  const rejoin = useCallback(() => setVisit(visit + 1), [visit])
   const [draft, setDraft] = useState("")
   const [away, setAway] = useState(() => typeof document !== "undefined" && document.hidden)
   useLayoutEffect(() => {
@@ -735,7 +657,7 @@ function RoomVisit({ roomId }: { roomId: string }) {
       window.removeEventListener("pageshow", sync)
     }
   }, [])
-  return away ? null : <RoomAccess roomId={roomId} draft={draft} onDraft={setDraft} />
+  return away ? null : <RoomAccess key={visit} outbox={outbox} recovering={visit > 0} rejoin={rejoin} roomId={roomId} draft={draft} onDraft={setDraft} />
 }
 
 export default function Page() {

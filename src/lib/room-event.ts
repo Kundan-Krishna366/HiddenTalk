@@ -33,7 +33,9 @@ if event == "chat.presence" then
       end
     end
   end
-  return saveMembers()
+  local snapshot = cjson.decode(saveMembers())
+  snapshot.count = redis.call("LLEN", history)
+  return cjson.encode(snapshot)
 end
 if changed then saveMembers() end
 local member = redis.call("HGET", users, token)
@@ -43,15 +45,17 @@ if event ~= "chat.destroy" then
   local body = cjson.decode(data)
   if member ~= body.sender then return 403 end
   if event == "chat.message" then
-    receipt = token .. ":" .. body.clientId
+    receipt = body.clientId
     local index = redis.call("HGET", receipts, receipt)
     if index then return redis.call("LINDEX", history, index) end
   end
   local count = redis.call("INCR", rate)
   if count == 1 then redis.call("EXPIRE", rate, 1) end
-  if count > 4 then return 429 end
+  if count > (event == "chat.message" and 10 or 4) then return 429 end
 end
 if event == "chat.message" then
+  local position = redis.call("LLEN", history)
+  data = '{"position":' .. position .. ',' .. string.sub(data, 2)
   local length = redis.call("RPUSH", history, data)
   redis.call("HSET", receipts, receipt, length - 1)
   redis.call("PEXPIRE", receipts, ttl)

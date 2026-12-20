@@ -8,6 +8,7 @@ const message = z.object({
             text: z.string(),
             timestamp: z.number(),
             roomId: z.string(),
+            position: z.number().optional(),
             clientId: z.string().optional(),
 })
 
@@ -20,6 +21,7 @@ const presence = z.object({
     active: z.number(),
     members: z.number(),
     version: z.number(),
+    count: z.number().optional(),
 })
 
 export type Presence = z.infer<typeof presence>

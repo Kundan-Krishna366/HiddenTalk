@@ -35,11 +35,12 @@ const app = new Elysia({ prefix: "/api" })
   .post("/room/join", ({ request, body, query }) => session(request, body.sender, query.roomId),
     { query, body: sessionBody })
   .use(authMiddleware)
-  .get("/room/bootstrap", async ({ auth }) => {
+  .get("/room/bootstrap", async ({ auth, query }) => {
+    const start = Number(query.after ?? 0)
     const [ttl, messages] = await redis.pipeline().ttl(`meta:${auth.roomId}`)
-      .lrange(`messages:${auth.roomId}`, -200, -1).exec<[number, Message[]]>()
+      .lrange(`messages:${auth.roomId}`, query.after ? start : -200, query.after ? start + 199 : -1).exec<[number, Message[]]>()
     return { ttl: Math.max(ttl, 0), messages: messages.map(publicMessage) }
-  }, { query })
+  }, { query: query.extend({ after: z.string().regex(/^\d{1,9}$/).optional() }) })
   .delete("/room", async ({ auth, set }) => {
     const code = await publish(auth.roomId, auth.token, "chat.destroy", { isDestroyed: true })
     if (typeof code !== "number") throw new Error("Invalid response")
